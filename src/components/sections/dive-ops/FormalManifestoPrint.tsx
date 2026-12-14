@@ -41,6 +41,8 @@ export interface FormalManifest {
   crew_count?: number | null;
   crewCount?: number | null;
   verified?: boolean;
+  status?: "Pending" | "Approved" | "Rejected";
+  rejectReason?: string | null;
   operator?: string;
   _dbId?: string;
 }

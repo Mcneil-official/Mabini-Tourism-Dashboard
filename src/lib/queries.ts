@@ -632,6 +632,8 @@ export interface LiveManifestRow {
   divers: number;
   date: string;
   verified: boolean;
+  status: "Pending" | "Approved" | "Rejected";
+  rejectReason?: string | null;
   diveType: string | null;
   diveMode: string | null;
   difficulty: string | null;
@@ -651,14 +653,36 @@ export interface LiveDiverRow {
 }
 
 async function fetchManifests(): Promise<LiveManifestRow[]> {
-  const { data: manifests, error } = await supabase
+  let manifests: any[] | null = null;
+  const fullSelect =
+    "id, operator_id, location, created_at, verified, verification_status, rejection_reason, dive_type, dive_mode, difficulty, boat_name, max_divers";
+  const legacySelect =
+    "id, operator_id, location, created_at, verified, dive_type, dive_mode, difficulty, boat_name, max_divers";
+
+  const first = await supabase
     .from("dive_manifests")
-    .select(
-      "id, operator_id, location, created_at, verified, dive_type, dive_mode, difficulty, boat_name, max_divers"
-    )
+    .select(fullSelect)
     .order("created_at", { ascending: false })
     .limit(200);
-  if (error) throw error;
+
+  if (first.error) {
+    const msg = first.error.message || "";
+    const isMissingColumn =
+      first.error.code === "42703" ||
+      msg.includes("verification_status") ||
+      msg.includes("rejection_reason");
+    if (!isMissingColumn) throw first.error;
+    // Fallback before 064_manifest_verification_flow.sql is applied in Supabase
+    const fallback = await supabase
+      .from("dive_manifests")
+      .select(legacySelect)
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (fallback.error) throw fallback.error;
+    manifests = fallback.data;
+  } else {
+    manifests = first.data;
+  }
   const mIds = [...new Set((manifests || []).map((m: any) => m.id))];
   const opIds = [
     ...new Set((manifests || []).map((m: any) => m.operator_id).filter(Boolean)),
@@ -696,27 +720,38 @@ async function fetchManifests(): Promise<LiveManifestRow[]> {
     }
     nameById = new Map((tourists || []).map((t: any) => [t.id, t.full_name]));
   }
-  return (manifests || []).map((m: any) => ({
-    _dbId: m.id,
-    id: shortId(m.id),
-    operator:
-      resortByTourist.get(m.operator_id) ||
-      nameById.get(m.operator_id) ||
-      "Unknown operator",
-    site: m.location,
-    divers: diversByManifest.get(m.id) || 0,
-    date: dayOf(m.created_at),
-    verified: m.verified === true,
-    diveType: m.dive_type ?? null,
-    diveMode: m.dive_mode ?? null,
-    difficulty: m.difficulty ?? null,
-    boatName: m.boat_name ?? null,
-    maxDivers: m.max_divers ?? null,
-    captainName: m.captain_name ?? null,
-    boatContact: m.boat_contact ?? null,
-    crewCount: m.crew_count ?? null,
-    instructorName: m.instructor_name ?? null,
-  }));
+  return (manifests || []).map((m: any) => {
+    const rawStatus = String(m.verification_status || "").toLowerCase();
+    const status: "Pending" | "Approved" | "Rejected" =
+      rawStatus === "rejected"
+        ? "Rejected"
+        : rawStatus === "verified" || m.verified === true
+          ? "Approved"
+          : "Pending";
+    return {
+      _dbId: m.id,
+      id: shortId(m.id),
+      operator:
+        resortByTourist.get(m.operator_id) ||
+        nameById.get(m.operator_id) ||
+        "Unknown operator",
+      site: m.location,
+      divers: diversByManifest.get(m.id) || 0,
+      date: dayOf(m.created_at),
+      verified: status === "Approved",
+      status,
+      rejectReason: m.rejection_reason ?? null,
+      diveType: m.dive_type ?? null,
+      diveMode: m.dive_mode ?? null,
+      difficulty: m.difficulty ?? null,
+      boatName: m.boat_name ?? null,
+      maxDivers: m.max_divers ?? null,
+      captainName: m.captain_name ?? null,
+      boatContact: m.boat_contact ?? null,
+      crewCount: m.crew_count ?? null,
+      instructorName: m.instructor_name ?? null,
+    };
+  });
 }
 
 export function useManifestsLive() {
@@ -727,6 +762,59 @@ export function useManifestsLive() {
     staleTime: 30_000,
     retry: 1,
   });
+}
+
+/**
+ * Staff verify or reject a dive manifesto — mirrors decideReceipt() for
+ * consistent Buy Dive Pass / Manifesto review workflow.
+ * Requires 064_manifest_verification_flow.sql for rejection persistence;
+ * gracefully falls back to 032 (verified boolean) for approvals if 064 is not yet applied.
+ */
+export async function decideManifest(
+  dbId: string,
+  decision: "verified" | "rejected",
+  reason?: string
+): Promise<void> {
+  const isVerified = decision === "verified";
+  const { error } = await supabase
+    .from("dive_manifests")
+    .update({
+      verification_status: decision,
+      verified: isVerified,
+      verified_at: isVerified ? new Date().toISOString() : null,
+      rejection_reason: decision === "rejected" ? reason || null : null,
+    })
+    .eq("id", dbId);
+
+  if (error) {
+    const msg = error.message || "";
+    if (msg.includes("eco_dive_ids") && msg.includes("updated_at")) {
+      throw new Error(
+        "Database requires migration 050_eco_dive_ids_updated_at.sql in Supabase SQL Editor: 'ALTER TABLE public.eco_dive_ids ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now();'"
+      );
+    }
+    const isMissingColumn =
+      error.code === "42703" ||
+      msg.includes("verification_status") ||
+      msg.includes("rejection_reason");
+    if (isMissingColumn) {
+      if (isVerified) {
+        const { error: legacyErr } = await supabase
+          .from("dive_manifests")
+          .update({
+            verified: true,
+            verified_at: new Date().toISOString(),
+          })
+          .eq("id", dbId);
+        if (legacyErr) throw legacyErr;
+        return;
+      }
+      throw new Error(
+        "Database requires migration 064_manifest_verification_flow.sql in Supabase SQL Editor to persist manifesto rejections."
+      );
+    }
+    throw error;
+  }
 }
 
 /** Staff verify/unverify. Requires 032 (verified + staff UPDATE). */

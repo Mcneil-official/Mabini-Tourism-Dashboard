@@ -18,6 +18,8 @@ import {
   EyeOff,
   Send,
   X,
+  XCircle,
+  ZoomIn,
   ChevronRight,
   ShieldCheck,
   Shield,
@@ -70,6 +72,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { Pagination, usePagination } from "@/components/ui/pagination";
+import { RejectReasonDialog } from "@/components/RejectReasonDialog";
 import {
   StatCard,
   SectionCard,
@@ -78,6 +81,7 @@ import {
   Field,
   ActiveFilterBadges,
   CardGridSkeleton,
+  StatusBadge,
 } from "@/components/shared";
 import { useFilters } from "@/hooks/useFilters";
 import { usePermission } from "@/hooks/usePermission";
@@ -96,7 +100,7 @@ import {
   useDiveSitesLive,
   useInvalidateLive,
   useLiveList,
-  setManifestVerified,
+  decideManifest,
   fetchManifestDivers,
   dbErrorMessage,
   type LiveDiverRow,
@@ -131,7 +135,21 @@ export function ManifestoView() {
   }, [roster]);
   const [rosterLoading, setRosterLoading] = useState(false);
   const [rosterError, setRosterError] = useState(false);
-  const [mockItems, setMockItems] = useState(manifestos);
+  const [mockItems, setMockItems] = useState(() =>
+    manifestos.map((m, i) => ({
+      ...m,
+      status: (i < 6
+        ? "Pending"
+        : i === manifestos.length - 1
+          ? "Rejected"
+          : "Approved") as "Pending" | "Approved" | "Rejected",
+      verified: i >= 6 && i !== manifestos.length - 1,
+      rejectReason:
+        i === manifestos.length - 1
+          ? "Diver count exceeds listed vessel passenger capacity."
+          : undefined,
+    })),
+  );
   // Live mode (Supabase configured): manifests come from dive_manifests
   // (+ manifest_divers counts); mocks are the offline fallback. Generate
   // stays mock-only (operator-side creation, no staff INSERT grant).
@@ -151,17 +169,17 @@ export function ManifestoView() {
   const [rowBusy, setRowBusy] = useState<
     Record<string, "download" | "forward" | null>
   >({});
+  const [busy, setBusy] = useState<Record<string, "approve" | "reject" | null>>(
+    {},
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [rejectDialog, setRejectDialog] = useState<{
+    ids: string[];
+    single: string | null;
+  } | null>(null);
   const [forwardDialog, setForwardDialog] = useState<string[] | null>(null);
   const [forwardBusy, setForwardBusy] = useState(false);
-  const [verifiedIds, setVerifiedIds] = useState<Set<string>>(() => {
-    const preverified = new Set<string>();
-    manifestos.slice(0, 15).forEach((m) => preverified.add(m.id));
-    return preverified;
-  });
-  const [verificationFilter, setVerificationFilter] = useState<
-    "all" | "verified" | "unverified"
-  >("all");
 
   const liveSitesQuery = useDiveSitesLive();
   const sitePhotoMap = useMemo(() => {
@@ -177,52 +195,105 @@ export function ManifestoView() {
     }
     return map;
   }, [liveSitesQuery.data]);
+  void sitePhotoMap;
 
-  // Live mode reads verification from the row (032 verified flag); mock
-  // mode keeps the local Set with the first 15 pre-verified.
-  const isVerified = (m: { id: string; verified?: boolean }) =>
-    isLiveData ? m.verified === true : verifiedIds.has(m.id);
+  const getManifestStatus = (m: {
+    status?: "Pending" | "Approved" | "Rejected";
+    verified?: boolean;
+  }): "Pending" | "Approved" | "Rejected" => {
+    if (m.status === "Approved" || m.status === "Rejected" || m.status === "Pending") {
+      return m.status;
+    }
+    return m.verified === true ? "Approved" : "Pending";
+  };
 
-  const toggleVerify = async (id: string) => {
+  const isVerified = (m: {
+    status?: "Pending" | "Approved" | "Rejected";
+    verified?: boolean;
+  }) => getManifestStatus(m) === "Approved";
+
+  const decide = async (
+    id: string,
+    decision: "Verified" | "Rejected",
+    reason?: string,
+  ) => {
     if (!canAct) return deny();
     if (isLive && !(await requireLiveSession())) return;
-    // Live mode: persist to dive_manifests (032 verified + staff UPDATE).
+    const key = decision === "Verified" ? "approve" : "reject";
+    setBusy((b) => ({ ...b, [id]: key }));
+    const target = items.find((m) => m.id === id);
     const liveRow = liveManifests.data?.find((m) => m.id === id);
     if (isLive && liveRow) {
-      const next = !liveRow.verified;
       try {
-        await setManifestVerified(liveRow._dbId, next);
+        await decideManifest(
+          liveRow._dbId,
+          decision === "Verified" ? "verified" : "rejected",
+          reason,
+        );
         invalidateManifests();
-        if (next) {
-          toast.success(`Manifesto ${id} verified`);
-          pushAuditLog(`Verified manifesto ${id}`);
-        } else {
-          toast.info(`Manifesto ${id} marked as unverified`);
-          pushAuditLog(`Unverified manifesto ${id}`);
-        }
+        const t = decision === "Verified" ? toast.success : toast.error;
+        t(
+          decision === "Verified" ? "Manifesto verified" : "Manifesto rejected",
+          {
+            description: `${target?.operator} · ${target?.site} · ${target?.divers} divers`,
+            icon:
+              decision === "Verified" ? (
+                <CheckCircle2 className="size-4" />
+              ) : (
+                <XCircle className="size-4" />
+              ),
+          },
+        );
+        pushAuditLog(
+          decision === "Verified"
+            ? `Verified manifesto ${id}`
+            : `Rejected manifesto ${id} — ${reason}`,
+        );
       } catch (e) {
-        toast.error("Could not update manifesto", {
+        toast.error("Could not save decision", {
           description: dbErrorMessage(e),
         });
       }
+      setBusy((b) => ({ ...b, [id]: null }));
+      setViewing((v) => (v && v.id === id ? null : v));
       return;
     }
-    setVerifiedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-        toast.info(`Manifesto ${id} marked as unverified`);
-      } else {
-        next.add(id);
-        toast.success(`Manifesto ${id} verified`);
-        pushAuditLog(`Verified manifesto ${id}`);
-      }
-      return next;
+    await new Promise((r) => setTimeout(r, 600));
+    setMockItems((prev) =>
+      prev.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              status: decision === "Verified" ? "Approved" : "Rejected",
+              verified: decision === "Verified",
+              ...(decision === "Rejected" ? { rejectReason: reason } : { rejectReason: undefined }),
+            }
+          : m,
+      ),
+    );
+    setBusy((b) => ({ ...b, [id]: null }));
+    setViewing((v) => (v && v.id === id ? null : v));
+    const t = decision === "Verified" ? toast.success : toast.error;
+    t(decision === "Verified" ? "Manifesto verified" : "Manifesto rejected", {
+      description: `${target?.operator} · ${target?.site} · ${target?.divers} divers`,
+      icon:
+        decision === "Verified" ? (
+          <CheckCircle2 className="size-4" />
+        ) : (
+          <XCircle className="size-4" />
+        ),
     });
+    pushAuditLog(
+      decision === "Verified"
+        ? `Verified manifesto ${id}`
+        : `Rejected manifesto ${id} — ${reason}`,
+    );
   };
 
   const filtered = useMemo(() => {
     return items.filter((m) => {
+      const mStatus = getManifestStatus(m);
+      if (search.status !== "All" && mStatus !== search.status) return false;
       if (search.site !== "All" && m.site !== search.site) return false;
       if (search.q) {
         const q = search.q.toLowerCase();
@@ -234,15 +305,11 @@ export function ManifestoView() {
           return false;
       }
       if (!inRange(m.date)) return false;
-      if (verificationFilter === "verified" && !isVerified(m)) return false;
-      if (verificationFilter === "unverified" && isVerified(m)) return false;
       return true;
     });
   }, [
     items,
-    isLiveData,
-    verifiedIds,
-    verificationFilter,
+    search.status,
     search.q,
     search.site,
     inRange,
@@ -266,20 +333,17 @@ export function ManifestoView() {
   } = usePagination(filtered, 12);
 
   const activeFilters: { key: string; label: string }[] = [];
+  if (search.status !== "All")
+    activeFilters.push({ key: "status", label: `Status: ${search.status}` });
   if (search.site !== "All")
     activeFilters.push({ key: "site", label: `Site: ${search.site}` });
   if (search.q)
     activeFilters.push({ key: "q", label: `Search: "${search.q}"` });
-  if (verificationFilter !== "all")
-    activeFilters.push({
-      key: "verification",
-      label: `Verification: ${verificationFilter}`,
-    });
 
   const handleRemoveFilter = (key: string) => {
     if (key === "q") setFilters({ q: "" });
     else if (key === "site") setFilters({ site: "All" });
-    else if (key === "verification") setVerificationFilter("all");
+    else if (key === "status") setFilters({ status: "All" });
   };
 
   const openViewing = (m: FormalManifest) => {
@@ -372,7 +436,7 @@ export function ManifestoView() {
       "Dive Site",
       "Divers Count",
       "Date",
-      "Verified",
+      "Status",
     ];
     const rows = targetManifests.map((m) => [
       m.id,
@@ -380,7 +444,7 @@ export function ManifestoView() {
       m.site,
       m.divers,
       m.date,
-      isVerified(m) ? "Yes" : "No",
+      getManifestStatus(m),
     ]);
     downloadCsv(
       `mabini-manifestos-export-${new Date().toISOString().slice(0, 10)}`,
@@ -393,8 +457,12 @@ export function ManifestoView() {
     });
   };
 
+  const selectablePending = filtered.filter(
+    (m) => getManifestStatus(m) === "Pending",
+  );
   const allSelected =
-    filtered.length > 0 && filtered.every((m) => selected.has(m.id));
+    selectablePending.length > 0 &&
+    selectablePending.every((m) => selected.has(m.id));
   const toggleSelect = (id: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -406,7 +474,123 @@ export function ManifestoView() {
     if (allSelected) {
       setSelected(new Set());
     } else {
-      setSelected(new Set(filtered.map((m) => m.id)));
+      setSelected(new Set(selectablePending.map((m) => m.id)));
+    }
+  };
+
+  const bulkDecide = async (
+    decision: "Approved" | "Rejected",
+    reason?: string,
+  ) => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    if (!canAct) return deny();
+    setBulkBusy(true);
+    const key = decision === "Approved" ? "approve" : "reject";
+    setBusy((b) => {
+      const n = { ...b };
+      ids.forEach((id) => {
+        n[id] = key;
+      });
+      return n;
+    });
+    await new Promise((r) => setTimeout(r, 800));
+    let succeeded: string[] = [];
+    const failed: { id: string; message: string }[] = [];
+    if (isLive && liveManifests.data) {
+      if (!(await requireLiveSession())) {
+        setBusy((b) => {
+          const n = { ...b };
+          ids.forEach((id) => {
+            n[id] = null;
+          });
+          return n;
+        });
+        setBulkBusy(false);
+        return;
+      }
+      const byId = new Map(liveManifests.data.map((m) => [m.id, m._dbId]));
+      const results = await Promise.allSettled(
+        ids.map((id) => {
+          const dbId = byId.get(id);
+          if (!dbId)
+            return Promise.reject(new Error(`No live record for ${id}`));
+          return decideManifest(
+            dbId,
+            decision === "Approved" ? "verified" : "rejected",
+            reason,
+          );
+        }),
+      );
+      results.forEach((res, i) => {
+        if (res.status === "fulfilled") succeeded.push(ids[i]);
+        else
+          failed.push({
+            id: ids[i],
+            message: dbErrorMessage(res.reason),
+          });
+      });
+      invalidateManifests();
+    } else {
+      setMockItems((prev) =>
+        prev.map((m) =>
+          ids.includes(m.id)
+            ? {
+                ...m,
+                status: decision,
+                verified: decision === "Approved",
+                ...(decision === "Rejected"
+                  ? { rejectReason: reason }
+                  : { rejectReason: undefined }),
+              }
+            : m,
+        ),
+      );
+      succeeded = ids;
+    }
+    setBusy((b) => {
+      const n = { ...b };
+      ids.forEach((id) => {
+        n[id] = null;
+      });
+      return n;
+    });
+    setBulkBusy(false);
+    const label = decision === "Approved" ? "Verified" : "Rejected";
+    if (failed.length === 0) {
+      setSelected(new Set());
+      toast.success(
+        `${succeeded.length} manifesto${succeeded.length !== 1 ? "s" : ""} ${label.toLowerCase()}`,
+        {
+          description: "Bulk action completed.",
+          icon:
+            decision === "Approved" ? (
+              <CheckCircle2 className="size-4" />
+            ) : (
+              <XCircle className="size-4" />
+            ),
+        },
+      );
+    } else if (succeeded.length === 0) {
+      toast.error("Could not save bulk decision", {
+        description: `${failed.length} of ${ids.length} failed. First error: ${failed[0].message}`,
+      });
+      return;
+    } else {
+      setSelected(new Set(failed.map((f) => f.id)));
+      toast.error(
+        `${succeeded.length} of ${ids.length} manifestos ${label.toLowerCase()}`,
+        {
+          description: `Failed: ${failed.map((f) => f.id).join(", ")}. First error: ${failed[0].message}`,
+        },
+      );
+    }
+    if (decision === "Rejected") {
+      succeeded.forEach((id) =>
+        pushAuditLog(`Rejected manifesto ${id} — ${reason}`),
+      );
+    } else {
+      succeeded.forEach((id) => pushAuditLog(`Verified manifesto ${id}`));
     }
   };
 
@@ -450,12 +634,27 @@ export function ManifestoView() {
           <div className="relative flex-1 max-w-md">
             <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search by operator, site, or ID…"
+              placeholder="Search by operator, site, or manifesto ID…"
               value={search.q}
               onChange={(e) => setFilters({ q: e.target.value })}
               className="pl-9"
             />
           </div>
+          <Select
+            value={search.status}
+            onValueChange={(v) => setFilters({ status: v })}
+          >
+            <SelectTrigger className="w-40">
+              <SelectValue placeholder="Status" />
+            </SelectTrigger>
+            <SelectContent>
+              {["All", "Pending", "Approved", "Rejected"].map((s) => (
+                <SelectItem key={s} value={s}>
+                  {s}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Select
             value={search.site}
             onValueChange={(v) => setFilters({ site: v })}
@@ -476,13 +675,10 @@ export function ManifestoView() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => {
-                setFilters({ q: "", site: "All" });
-                setVerificationFilter("all");
-              }}
+              onClick={resetFilters}
               className="text-muted-foreground"
             >
-              <X className="size-3.5 mr-1" /> Clear
+              <X className="size-3.5 mr-1" /> Clear all
             </Button>
           )}
         </div>
@@ -535,28 +731,6 @@ export function ManifestoView() {
         </Button>
       </div>
 
-      <div className="flex items-center gap-1 bg-secondary/60 rounded-lg p-0.5 w-fit">
-        {(
-          [
-            ["all", "All"],
-            ["verified", "Verified"],
-            ["unverified", "Unverified"],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            onClick={() => setVerificationFilter(key)}
-            className={`px-3 py-1.5 text-xs rounded-md transition-all font-medium ${
-              verificationFilter === key
-                ? "bg-background shadow-sm text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
       {selected.size > 0 && (
         <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-primary/20 bg-primary-soft/30 animate-fade-in">
           <Checkbox
@@ -575,6 +749,37 @@ export function ManifestoView() {
               onClick={() => setSelected(new Set())}
             >
               <X className="size-3.5" />
+            </Button>
+            <div className="w-px h-4 bg-border" />
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2.5 text-success hover:bg-success/10"
+              disabled={bulkBusy}
+              onClick={() => bulkDecide("Approved")}
+              title="Verify selected manifestos"
+            >
+              {bulkBusy ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <Check className="size-3.5" />
+              )}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2.5 text-destructive hover:bg-destructive/10"
+              disabled={bulkBusy}
+              onClick={() =>
+                setRejectDialog({ ids: [...selected], single: null })
+              }
+              title="Reject selected manifestos"
+            >
+              {bulkBusy ? (
+                <Loader2 className="size-3.5 animate-spin" />
+              ) : (
+                <X className="size-3.5" />
+              )}
             </Button>
             <div className="w-px h-4 bg-border" />
             <Button
@@ -599,9 +804,9 @@ export function ManifestoView() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {manifestsSource.isLoading ? (
-          <CardGridSkeleton count={8} />
+          <CardGridSkeleton count={6} />
         ) : filtered.length === 0 ? (
           <div className="col-span-full text-center py-12 text-muted-foreground space-y-3">
             <p className="text-sm font-medium">No manifestos match the current filters.</p>
@@ -609,10 +814,7 @@ export function ManifestoView() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setFilters({ q: "", site: "All" });
-                  setVerificationFilter("all");
-                }}
+                onClick={resetFilters}
                 className="text-xs"
               >
                 Clear all filters ({items.length} total manifestos available)
@@ -620,107 +822,158 @@ export function ManifestoView() {
             )}
           </div>
         ) : (
-          mPaged.map((m, idx) => {
-            const b = rowBusy[m.id];
+          mPaged.map((m) => {
+            const mStatus = getManifestStatus(m);
+            const settled = mStatus !== "Pending";
+            const approved = mStatus === "Approved";
+            const b = busy[m.id];
+            const rb = rowBusy[m.id];
             return (
-              <div
+              <Card
                 key={m.id}
-                className="animate-fade-in"
-                style={{ animationDelay: `${idx * 40}ms` }}
+                className={`p-0 overflow-hidden shadow-elegant border-border/60 transition-all ${
+                  approved
+                    ? "border-success/40"
+                    : mStatus === "Rejected"
+                      ? "border-destructive/40 opacity-80"
+                      : selected.has(m.id)
+                        ? "ring-2 ring-primary/40"
+                        : "hover:shadow-glow"
+                }`}
               >
-                <Card
-                  className={`p-0 overflow-hidden shadow-elegant border-border/60 hover:shadow-glow hover:-translate-y-0.5 transition-all flex flex-col ${
-                    selected.has(m.id) ? "ring-2 ring-primary/40" : ""
-                  }`}
-                >
-                  <ManifestoMiniPreview
-                    manifest={m}
-                    isVerified={isVerified(m)}
-                    onClick={() => openViewing(m)}
-                  />
-                  <div className="p-3 space-y-2">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFilters({
-                          section: "establishments",
-                          tab: "registered",
-                          q: m.operator,
-                        });
-                      }}
-                      className="text-sm font-medium text-left underline decoration-dotted underline-offset-2 hover:text-primary hover:decoration-solid transition-colors"
-                    >
-                      {m.operator}
-                    </button>
-                    <div className="text-xs text-muted-foreground">
-                      {m.date}
+                <ManifestoMiniPreview
+                  manifest={m}
+                  status={mStatus}
+                  rejectReason={(m as any).rejectReason}
+                  onClick={() => openViewing(m)}
+                />
+                <div className="p-4 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Checkbox
+                        checked={selected.has(m.id)}
+                        onCheckedChange={() => toggleSelect(m.id)}
+                        disabled={settled}
+                        aria-label={`Select manifesto ${m.id}`}
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => openViewing(m)}
+                          title="View full manifesto details"
+                          className="font-medium truncate text-left block hover:text-primary hover:underline underline-offset-2 transition-colors max-w-[170px] sm:max-w-[210px]"
+                        >
+                          {m.operator}
+                        </button>
+                      </div>
                     </div>
-
-                    {/* Action Buttons */}
-                    <div className="flex gap-1.5 pt-2 border-t border-border/40">
+                    <div className="text-right shrink-0">
+                      <div className="font-display font-bold leading-tight tabular-nums">
+                        {m.divers} {m.divers === 1 ? "diver" : "divers"}
+                      </div>
+                      <div className="text-[11px] font-semibold text-primary truncate max-w-[130px]">
+                        {m.site}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 gap-2">
+                    <span className="font-mono truncate">ID: {m.id}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="mr-1">{m.date}</span>
                       <Button
-                        size="sm"
-                        variant={isVerified(m) ? "default" : "outline"}
-                        className={`flex-1 h-8 ${isVerified(m) ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleVerify(m.id);
-                        }}
-                        title={isVerified(m) ? "Mark as unverified" : "Mark as verified"}
-                      >
-                        {isVerified(m) ? (
-                          <ShieldCheck className="size-4" />
-                        ) : (
-                          <Shield className="size-4" />
-                        )}
-                      </Button>
-                      <Button
-                        size="sm"
+                        size="icon"
                         variant="ghost"
-                        className="flex-1 h-8"
-                        disabled={rowBusy[m.id] === "download"}
+                        className="size-6 text-muted-foreground hover:text-foreground"
+                        disabled={rb === "download"}
                         onClick={(e) => {
                           e.stopPropagation();
                           downloadImageManifesto(m);
                         }}
                         title="Download Manifesto as Image (PNG)"
                       >
-                        {rowBusy[m.id] === "download" ? (
-                          <Loader2 className="size-4 animate-spin text-primary" />
+                        {rb === "download" ? (
+                          <Loader2 className="size-3.5 animate-spin text-primary" />
                         ) : (
-                          <ImageIcon className="size-4" />
+                          <ImageIcon className="size-3.5" />
                         )}
                       </Button>
                       <Button
-                        size="sm"
+                        size="icon"
                         variant="ghost"
-                        className="flex-1 h-8"
-                        disabled={!!b}
+                        className="size-6 text-muted-foreground hover:text-foreground"
+                        disabled={!!rb}
                         onClick={(e) => {
                           e.stopPropagation();
                           setForwardDialog([m.id]);
                         }}
-                        title="Forward Manifest"
+                        title="Forward Manifesto"
                       >
-                        {b === "forward" ? (
-                          <Loader2 className="size-4 animate-spin" />
-                        ) : (
-                          <Forward className="size-4" />
-                        )}
+                        <Forward className="size-3.5" />
                       </Button>
                       <Button
-                        size="sm"
+                        size="icon"
                         variant="ghost"
-                        className="flex-1 h-8"
+                        className="size-6 text-muted-foreground hover:text-foreground"
                         onClick={() => openViewing(m)}
                         title="View Full Details"
                       >
-                        <Eye className="size-4" />
+                        <Eye className="size-3.5" />
                       </Button>
                     </div>
                   </div>
-                </Card>
-              </div>
+                  <div className="flex gap-2 pt-2">
+                    {settled ? (
+                      <div
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium ${
+                          approved
+                            ? "bg-success/10 text-success"
+                            : "bg-destructive/10 text-destructive"
+                        }`}
+                      >
+                        {approved ? (
+                          <CheckCircle2 className="size-4" />
+                        ) : (
+                          <XCircle className="size-4" />
+                        )}
+                        {approved ? "Marked verified" : "Marked rejected"}
+                      </div>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={!!b}
+                          className="flex-1 border-destructive/30 text-destructive hover:bg-destructive/10"
+                          onClick={() =>
+                            setRejectDialog({ ids: [m.id], single: m.id })
+                          }
+                        >
+                          {b === "reject" ? (
+                            <Loader2 className="size-4 mr-1 animate-spin" />
+                          ) : (
+                            <X className="size-4 mr-1" />
+                          )}
+                          Reject
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={!!b}
+                          className="flex-1 bg-success text-success-foreground hover:opacity-90"
+                          onClick={() => decide(m.id, "Verified")}
+                        >
+                          {b === "approve" ? (
+                            <Loader2 className="size-4 mr-1 animate-spin" />
+                          ) : (
+                            <Check className="size-4 mr-1" />
+                          )}
+                          Verify
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </Card>
             );
           })
         )}
@@ -746,21 +999,7 @@ export function ManifestoView() {
                 <div className="min-w-0">
                   <DialogTitle className="font-display text-base font-bold flex items-center gap-2 truncate">
                     <span>Passenger Manifest {viewing?.id}</span>
-                    {viewing && isVerified(viewing) ? (
-                      <Badge
-                        variant="outline"
-                        className="text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 gap-1 font-semibold"
-                      >
-                        <ShieldCheck className="size-3" /> Verified
-                      </Badge>
-                    ) : (
-                      <Badge
-                        variant="outline"
-                        className="text-[10px] bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 gap-1 font-semibold"
-                      >
-                        <Shield className="size-3" /> Unverified
-                      </Badge>
-                    )}
+                    {viewing && <StatusBadge status={getManifestStatus(viewing)} />}
                   </DialogTitle>
                   <DialogDescription className="text-xs text-muted-foreground mt-0.5 truncate">
                     {viewing?.operator} &bull; {viewing?.site} &bull;{" "}
@@ -772,9 +1011,25 @@ export function ManifestoView() {
           </DialogHeader>
 
           {/* Scrollable Document Canvas Container */}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/40 dark:bg-muted/10 p-3 sm:p-6 md:p-8 flex justify-center">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/40 dark:bg-muted/10 p-3 sm:p-6 md:p-8 flex flex-col items-center gap-4">
+            {viewing && viewing.rejectReason && (
+              <div className="w-full max-w-4xl rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive flex items-start gap-2">
+                <XCircle className="size-4 mt-0.5 shrink-0" />
+                <span>
+                  <strong>Rejection note:</strong> {viewing.rejectReason}
+                </span>
+              </div>
+            )}
+            {viewing && getManifestStatus(viewing) === "Pending" && (
+              <div className="w-full max-w-4xl rounded-lg border border-primary/20 bg-primary-soft/60 p-3 flex items-start gap-2 text-sm">
+                <AlertCircle className="size-4 text-primary mt-0.5 shrink-0" />
+                <span className="text-primary">
+                  Verify the vessel details, dive site, and diver roster before approving this manifesto.
+                </span>
+              </div>
+            )}
             {viewing && (
-              <div className="w-full max-w-4xl bg-white shadow-xl rounded-xl overflow-hidden border border-slate-200 self-start">
+              <div className="w-full max-w-4xl bg-white shadow-xl rounded-xl overflow-hidden border border-slate-200 self-center">
                 <FormalManifestoPrint
                   manifest={viewing}
                   divers={modalDivers}
@@ -787,33 +1042,7 @@ export function ManifestoView() {
 
           {/* Sticky Modal Action Footer */}
           {viewing && (
-            <DialogFooter className="border-t border-border bg-card/60 px-4 sm:px-6 py-3 flex flex-row items-center justify-between gap-2 shrink-0 sm:justify-between">
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant={isVerified(viewing) ? "secondary" : "outline"}
-                  onClick={() => toggleVerify(viewing.id)}
-                  className="h-8 text-xs font-semibold"
-                >
-                  {isVerified(viewing) ? (
-                    <>
-                      <ShieldCheck className="size-3.5 mr-1.5 text-emerald-500" />
-                      <span>Verified</span>
-                    </>
-                  ) : (
-                    <>
-                      <Shield className="size-3.5 mr-1" />
-                      <span>Mark as Verified</span>
-                    </>
-                  )}
-                </Button>
-                <span className="text-xs text-muted-foreground hidden sm:inline">
-                  {modalDivers
-                    ? `${modalDivers.length} Divers Listed`
-                    : `${viewing.divers || viewing.diver_count || 0} Divers Listed`}
-                </span>
-              </div>
-
+            <DialogFooter className="border-t border-border bg-card/60 px-4 sm:px-6 py-3 flex flex-row flex-wrap items-center justify-between gap-2 shrink-0 sm:justify-between">
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <Button
                   size="sm"
@@ -841,7 +1070,7 @@ export function ManifestoView() {
 
                 <Button
                   size="sm"
-                  variant="default"
+                  variant="outline"
                   className="h-8 text-xs font-semibold"
                   onClick={() => {
                     window.open(
@@ -853,11 +1082,79 @@ export function ManifestoView() {
                   <Printer className="size-3.5 mr-1" />
                   <span>Print / PDF</span>
                 </Button>
+                <span className="text-xs text-muted-foreground hidden lg:inline ml-1">
+                  {modalDivers
+                    ? `${modalDivers.length} Divers Listed`
+                    : `${viewing.divers || viewing.diver_count || 0} Divers Listed`}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {getManifestStatus(viewing) !== "Pending" ? (
+                  <div
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                      getManifestStatus(viewing) === "Approved"
+                        ? "bg-success/10 text-success"
+                        : "bg-destructive/10 text-destructive"
+                    }`}
+                  >
+                    {getManifestStatus(viewing) === "Approved" ? (
+                      <CheckCircle2 className="size-3.5" />
+                    ) : (
+                      <XCircle className="size-3.5" />
+                    )}
+                    {getManifestStatus(viewing) === "Approved"
+                      ? "Marked verified"
+                      : "Marked rejected"}
+                  </div>
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-8 border-destructive/30 text-destructive hover:bg-destructive/10"
+                      disabled={!!busy[viewing.id]}
+                      onClick={() =>
+                        setRejectDialog({ ids: [viewing.id], single: viewing.id })
+                      }
+                    >
+                      <X className="size-4 mr-1" />
+                      Reject
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="h-8 bg-success text-success-foreground hover:opacity-90"
+                      disabled={!!busy[viewing.id]}
+                      onClick={() => decide(viewing.id, "Verified")}
+                    >
+                      {busy[viewing.id] === "approve" ? (
+                        <Loader2 className="size-4 mr-1 animate-spin" />
+                      ) : (
+                        <Check className="size-4 mr-1" />
+                      )}
+                      Verify
+                    </Button>
+                  </>
+                )}
               </div>
             </DialogFooter>
           )}
         </DialogContent>
       </Dialog>
+
+      <RejectReasonDialog
+        open={!!rejectDialog}
+        onOpenChange={(o) => !o && setRejectDialog(null)}
+        title="Reject manifesto"
+        itemLabel="manifesto"
+        count={rejectDialog?.ids.length}
+        onConfirm={(reason) => {
+          const d = rejectDialog!;
+          setRejectDialog(null);
+          if (d.single) decide(d.single, "Rejected", reason);
+          else bulkDecide("Rejected", reason);
+        }}
+      />
 
       <Dialog
         open={!!forwardDialog}
@@ -1345,15 +1642,19 @@ function ForwardForm({
 
 interface ManifestoMiniPreviewProps {
   manifest: FormalManifest;
-  isVerified: boolean;
+  status: "Pending" | "Approved" | "Rejected";
+  rejectReason?: string | null;
   onClick: () => void;
 }
 
 function ManifestoMiniPreview({
   manifest,
-  isVerified,
+  status,
+  rejectReason,
   onClick,
 }: ManifestoMiniPreviewProps) {
+  const settled = status !== "Pending";
+  const approved = status === "Approved";
   const diverCount = manifest.divers ?? manifest.diver_count ?? 6;
   const rawId = manifest.id || "0001";
   const manifestNumber = rawId.startsWith("MF-")
@@ -1499,21 +1800,45 @@ function ManifestoMiniPreview({
         </div>
       </div>
 
-      {/* Floating UI Elements & Overlay */}
-      {/* Diver count tag */}
-      <div className="absolute top-2.5 right-2.5 z-10 rounded-full bg-slate-900/80 text-white backdrop-blur text-[10px] font-medium px-2 py-0.5 shadow-sm">
-        {diverCount} divers
-      </div>
+      {/* Floating UI Elements & Overlay — mirrors ReceiptVerification */}
+      <span
+        aria-hidden
+        className="absolute bottom-3 right-3 z-10 rounded-full bg-background/90 backdrop-blur border border-border/60 p-2 text-muted-foreground shadow-sm"
+      >
+        <ZoomIn className="size-4" />
+      </span>
 
-      {/* Verified Badge */}
-      {isVerified && (
-        <div className="absolute top-2.5 left-2.5 z-10 rounded-full bg-emerald-600 text-white text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 flex items-center gap-1 shadow-sm">
-          <ShieldCheck className="size-2.5" /> Verified
+      {rejectReason && (
+        <div className="absolute bottom-14 left-3 right-3 z-20 rounded-lg bg-destructive/90 backdrop-blur text-destructive-foreground text-[11px] px-3 py-1.5 shadow-glow text-left">
+          Rejected: {rejectReason}
         </div>
       )}
 
+      {settled && (
+        <div className="absolute inset-0 z-10 flex items-center justify-center backdrop-blur-[2px] bg-background/40 pointer-events-none">
+          <div
+            className={`flex items-center gap-2 px-4 py-2 rounded-full font-semibold text-sm shadow-glow ${
+              approved
+                ? "bg-success text-success-foreground"
+                : "bg-destructive text-destructive-foreground"
+            }`}
+          >
+            {approved ? (
+              <CheckCircle2 className="size-4" />
+            ) : (
+              <XCircle className="size-4" />
+            )}
+            {approved ? "Verified" : "Rejected"}
+          </div>
+        </div>
+      )}
+
+      <div className="absolute top-3 right-3 z-20 pointer-events-none">
+        <StatusBadge status={status} />
+      </div>
+
       {/* Hover action overlay */}
-      <div className="absolute inset-0 z-20 bg-slate-900/20 backdrop-blur-[1px] opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+      <div className="absolute inset-0 z-20 bg-slate-900/15 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">
         <span className="px-3 py-1.5 rounded-full bg-white/95 text-slate-900 text-xs font-semibold shadow-lg flex items-center gap-1.5 backdrop-blur transform -translate-y-1 group-hover:translate-y-0 transition-transform">
           <Eye className="size-3.5 text-[#0066CC]" /> View Manifesto
         </span>
