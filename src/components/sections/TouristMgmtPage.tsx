@@ -1415,10 +1415,10 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
     ]);
     downloadCsv(filename, headers, rows);
     pushAuditLog(
-      `Exported filtered tourist registry (${filtered.length} records) to CSV`,
+      `Exported filtered tourist registry (${filtered.length.toLocaleString()} records) to CSV`,
     );
     toast.success("Tourist registry exported", {
-      description: `Downloaded ${filtered.length} records as CSV.`,
+      description: `Downloaded ${filtered.length.toLocaleString()} records as CSV.`,
     });
   };
 
@@ -1507,7 +1507,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
               <Users className="size-3.5" />
               All Divers & Tourists
               <Badge variant="secondary" className="ml-1 px-1.5 py-0 text-[10px]">
-                {visibleTourists.length}
+                {visibleTourists.length.toLocaleString()}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value="pros" className="gap-2 text-xs">
@@ -1612,7 +1612,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
         <div>
           {touristsSource.isLoading
             ? "Loading tourists…"
-            : `${filtered.length} of ${visibleTourists.length} tourist${
+            : `${filtered.length.toLocaleString()} of ${visibleTourists.length.toLocaleString()} tourist${
                 visibleTourists.length !== 1 ? "s" : ""
               }`}
         </div>
@@ -1624,7 +1624,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
           className="h-8 gap-1.5 text-xs"
         >
           <Download className="size-3.5" />
-          Export CSV ({filtered.length})
+          Export CSV ({filtered.length.toLocaleString()})
         </Button>
       </div>
 

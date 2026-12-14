@@ -489,24 +489,63 @@ function mapTouristRows(rows: any[]): LiveTouristRow[] {
   });
 }
 
+const TOURIST_COLUMNS =
+  "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent";
+const TOURIST_PAGE_SIZE = 1000;
+const TOURIST_CONCURRENCY = 4;
+
 async function fetchTourists(): Promise<LiveTouristRow[]> {
-  const { data: rows, error } = await supabase
+  const first = await supabase
     .from("tourists")
-    .select(
-      "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent"
-    )
+    .select(TOURIST_COLUMNS, { count: "exact" })
     .order("created_at", { ascending: false })
-    .limit(500);
-  if (error) throw error;
-  return mapTouristRows(rows || []);
+    .order("id", { ascending: true })
+    .range(0, TOURIST_PAGE_SIZE - 1);
+  if (first.error) throw first.error;
+
+  const allRows: any[] = [...(first.data ?? [])];
+  const total = first.count ?? allRows.length;
+
+  if (total > allRows.length) {
+    const offsets: number[] = [];
+    for (let from = TOURIST_PAGE_SIZE; from < total; from += TOURIST_PAGE_SIZE) {
+      offsets.push(from);
+    }
+    for (let i = 0; i < offsets.length; i += TOURIST_CONCURRENCY) {
+      const chunk = offsets.slice(i, i + TOURIST_CONCURRENCY);
+      const pages = await Promise.all(
+        chunk.map(async (from) => {
+          const { data, error } = await supabase
+            .from("tourists")
+            .select(TOURIST_COLUMNS)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(from, from + TOURIST_PAGE_SIZE - 1);
+          if (error) throw error;
+          return data ?? [];
+        }),
+      );
+      for (const page of pages) {
+        allRows.push(...page);
+      }
+    }
+  }
+
+  // Deduplicate by primary key in case a row shifted across page boundaries during fetch
+  const seen = new Set<string>();
+  const uniqueRows = allRows.filter((r) => {
+    if (!r?.id || seen.has(r.id)) return false;
+    seen.add(r.id);
+    return true;
+  });
+
+  return mapTouristRows(uniqueRows);
 }
 
 async function fetchProTourists(): Promise<LiveTouristRow[]> {
   const { data: rows, error } = await supabase
     .from("tourists")
-    .select(
-      "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent"
-    )
+    .select(TOURIST_COLUMNS)
     .or(
       "certification_level.ilike.%master%,certification_level.ilike.%instructor%,pcssd_accreditation_no.not.is.null,permit_to_operate_no.not.is.null,pro_verified.eq.true"
     )
@@ -530,7 +569,7 @@ export function useTouristsLive() {
     queryKey: ["live", "tourists"],
     queryFn: fetchTourists,
     enabled: isSupabaseConfigured,
-    staleTime: 30_000,
+    staleTime: 60_000,
     retry: 1,
   });
 }
