@@ -120,3 +120,40 @@ test("Security: escapeCsvCell neutralizes spreadsheet formula injection (CWE-123
   const csv = buildCsvContent(["Name", "Remark"], [["=1+1", "Normal"]]);
   assert.equal(csv, "\uFEFF\"Name\",\"Remark\"\r\n\"'=1+1\",\"Normal\"");
 });
+
+test("Security: Payment QR & config editing is restricted to Super Admin only", () => {
+  const divePassPath = path.join(rootDir, "src", "components", "sections", "DivePassPage.tsx");
+  const uiContent = fs.readFileSync(divePassPath, "utf-8");
+  const editorIdx = uiContent.indexOf("export function PaymentConfigEditor()");
+  assert.ok(editorIdx !== -1, "PaymentConfigEditor must exist");
+  const editorBlock = uiContent.slice(editorIdx);
+  assert.match(
+    editorBlock,
+    /if\s*\(\s*!canAdmin\s*\)\s*return\s+null;/,
+    "PaymentConfigEditor must only render for Super Admin (canAdmin)"
+  );
+  assert.doesNotMatch(
+    editorBlock,
+    /canAct/,
+    "PaymentConfigEditor must not grant access via canAct (regular staff)"
+  );
+
+  const migrationPath = path.join(
+    rootDir,
+    "supabase",
+    "migrations",
+    "065_restrict_payment_config_superadmin.sql"
+  );
+  assert.ok(fs.existsSync(migrationPath), "Migration 065 must exist");
+  const sql = fs.readFileSync(migrationPath, "utf-8");
+  assert.match(
+    sql,
+    /public\.is_to_superadmin\(\)/i,
+    "Migration 065 must enforce public.is_to_superadmin()"
+  );
+  assert.doesNotMatch(
+    sql,
+    /is_to_staff\(\)/i,
+    "Migration 065 must not allow is_to_staff() to write payment_config or payment-assets"
+  );
+});

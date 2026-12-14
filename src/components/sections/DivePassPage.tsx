@@ -498,6 +498,7 @@ function PaymentConfigDialog({
   config?: PaymentConfig;
   onSaved: () => void;
 }) {
+  const { canAdmin } = usePermission();
   const [accountName, setAccountName] = useState("");
   const [accountNumber, setAccountNumber] = useState("");
   const [qrCodeUrl, setQrCodeUrl] = useState<string | null>(null);
@@ -577,6 +578,10 @@ function PaymentConfigDialog({
     const trimmedName = accountName.trim();
     const trimmedNumber = accountNumber.trim();
 
+    if (!canAdmin) {
+      setError("Only Super Admin can update payment details and QR code.");
+      return;
+    }
     if (!trimmedName) {
       setError("Official Account Name is required.");
       return;
@@ -625,7 +630,7 @@ function PaymentConfigDialog({
     } catch (saveErr) {
       const raw = dbErrorMessage(saveErr);
       if (/row-level security|permission denied|not authorized/i.test(raw)) {
-        setError("Only authorized Tourism Office staff and Superadmins can update payment details.");
+        setError("Only Super Admin can update payment details and QR code.");
       } else {
         setError(raw || "Failed to save payment configuration.");
       }
@@ -812,13 +817,13 @@ function PaymentConfigDialog({
 }
 
 export function PaymentConfigEditor() {
-  const { canAct, canAdmin } = usePermission();
+  const { canAdmin } = usePermission();
   const paymentConfigQuery = usePaymentConfigLive();
   const invalidateLive = useInvalidateLive();
   const [open, setOpen] = useState(false);
 
-  // Accessible to authenticated staff and superadmins
-  if (!canAct && !canAdmin) return null;
+  // Restricted to Super Admin only (065 enforces superadmin RLS on payment_config & payment-assets)
+  if (!canAdmin) return null;
 
   return (
     <>
