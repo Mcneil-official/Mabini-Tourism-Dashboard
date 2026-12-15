@@ -278,6 +278,7 @@ async function fetchReceipts(): Promise<LiveReceiptRow[]> {
   const invIds = [...new Set((txs || []).map((t: any) => t.dive_pass_inventory_id).filter(Boolean))];
   const opIds = [...new Set((txs || []).map((t: any) => t.operator_id).filter(Boolean))];
   let invById = new Map<string, any>();
+  let resortByTourist = new Map<string, string>();
   let nameById = new Map<string, string>();
   if (invIds.length > 0) {
     const { data: inv, error: iErr } = await supabase
@@ -288,11 +289,28 @@ async function fetchReceipts(): Promise<LiveReceiptRow[]> {
     invById = new Map((inv || []).map((r: any) => [r.id, r]));
   }
   if (opIds.length > 0) {
-    const { data: ops, error: oErr } = await supabase
-      .from("tourists")
-      .select("id, full_name")
-      .in("id", opIds);
+    const [{ data: apps, error: aErr }, { data: ops, error: oErr }] = await Promise.all([
+      supabase
+        .from("operator_applications")
+        .select("tourist_id, resort_name, status")
+        .in("tourist_id", opIds),
+      supabase
+        .from("tourists")
+        .select("id, full_name")
+        .in("id", opIds),
+    ]);
     if (oErr) throw oErr;
+    // Prefer the approved resort name; fall back to any application resort name.
+    if (!aErr) {
+      for (const a of apps || []) {
+        const key = (a as any).tourist_id as string;
+        const resort = ((a as any).resort_name || "").trim();
+        if (!resort) continue;
+        if ((a as any).status === "approved" || !resortByTourist.has(key)) {
+          resortByTourist.set(key, resort);
+        }
+      }
+    }
     nameById = new Map((ops || []).map((t: any) => [t.id, t.full_name]));
   }
   const statusMap: Record<string, LiveReceiptRow["status"]> = {
@@ -309,7 +327,10 @@ async function fetchReceipts(): Promise<LiveReceiptRow[]> {
     return {
       _dbId: t.id,
       id: shortId(t.id),
-      operator: nameById.get(t.operator_id) || "Unknown operator",
+      operator:
+        resortByTourist.get(t.operator_id) ||
+        nameById.get(t.operator_id) ||
+        "Unknown operator",
       ref: t.reference_number || t.ref_number || "—",
       amount: `₱${Number(t.amount).toLocaleString()}`,
       amountNum: Number(t.amount) || 0,
