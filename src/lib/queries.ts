@@ -618,6 +618,124 @@ export function useTouristsCountLive() {
   });
 }
 
+export interface LiveTouristDiveHistoryRow {
+  manifestId: string;
+  date: string;
+  site: string;
+  diveType: string;
+  divemaster: string;
+  operator: string;
+}
+
+async function fetchTouristDiveHistory(
+  touristDbId: string,
+  ecoId?: string | null
+): Promise<LiveTouristDiveHistoryRow[]> {
+  const lookups: PromiseLike<{ data: any[] | null; error: any }>[] = [
+    supabase
+      .from("manifest_divers")
+      .select("manifest_id, created_at")
+      .eq("tourist_id", touristDbId)
+      .order("created_at", { ascending: false })
+      .limit(200),
+  ];
+  const trimmedEco = (ecoId || "").trim();
+  if (trimmedEco) {
+    lookups.push(
+      supabase
+        .from("manifest_divers")
+        .select("manifest_id, created_at")
+        .eq("eco_id", trimmedEco)
+        .order("created_at", { ascending: false })
+        .limit(200),
+    );
+  }
+
+  const results = await Promise.all(lookups);
+  const manifestIds = new Set<string>();
+  for (const res of results) {
+    if (res.error) throw res.error;
+    for (const row of res.data || []) {
+      if (row?.manifest_id) manifestIds.add(row.manifest_id);
+    }
+  }
+  if (manifestIds.size === 0) return [];
+
+  const { data: manifests, error: mErr } = await supabase
+    .from("dive_manifests")
+    .select(
+      "id, operator_id, location, dive_date, created_at, dive_type, dive_mode, difficulty, instructor_name, dive_masters"
+    )
+    .in("id", [...manifestIds]);
+  if (mErr) throw mErr;
+
+  const opIds = [
+    ...new Set((manifests || []).map((m: any) => m.operator_id).filter(Boolean)),
+  ];
+  const resortByTourist = new Map<string, string>();
+  let nameById = new Map<string, string>();
+  if (opIds.length > 0) {
+    const [{ data: apps, error: aErr }, { data: ops, error: oErr }] = await Promise.all([
+      supabase
+        .from("operator_applications")
+        .select("tourist_id, resort_name, status")
+        .in("tourist_id", opIds),
+      supabase.from("tourists").select("id, full_name").in("id", opIds),
+    ]);
+    if (oErr) throw oErr;
+    if (!aErr) {
+      for (const a of apps || []) {
+        const key = (a as any).tourist_id as string;
+        const resort = ((a as any).resort_name || "").trim();
+        if (!resort) continue;
+        if ((a as any).status === "approved" || !resortByTourist.has(key)) {
+          resortByTourist.set(key, resort);
+        }
+      }
+    }
+    nameById = new Map((ops || []).map((t: any) => [t.id, t.full_name]));
+  }
+
+  return (manifests || [])
+    .map((m: any) => {
+      const dmList = Array.isArray(m.dive_masters)
+        ? m.dive_masters.filter(Boolean)
+        : [];
+      const divemaster =
+        (m.instructor_name || "").trim() ||
+        (dmList.length > 0 ? dmList.join(", ") : "—");
+      const diveType =
+        [m.dive_type, m.dive_mode].filter(Boolean).join(" · ") ||
+        m.difficulty ||
+        "—";
+      return {
+        manifestId: shortId(m.id),
+        date: dayOf(m.dive_date || m.created_at),
+        site: m.location || "—",
+        diveType,
+        divemaster,
+        operator:
+          resortByTourist.get(m.operator_id) ||
+          nameById.get(m.operator_id) ||
+          "Unknown operator",
+      };
+    })
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+}
+
+export function useTouristDiveHistoryLive(
+  touristDbId?: string | null,
+  ecoId?: string | null
+) {
+  return useQuery({
+    queryKey: ["live", "tourist_dive_history", touristDbId ?? "", ecoId ?? ""],
+    queryFn: () => fetchTouristDiveHistory(touristDbId!, ecoId),
+    enabled: isSupabaseConfigured && Boolean(touristDbId),
+    staleTime: 30_000,
+    retry: 1,
+  });
+}
+
 /** Suspend or reactivate a tourist. Requires 031 (status + staff UPDATE). */
 export async function setTouristStatus(
   dbId: string,

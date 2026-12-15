@@ -98,6 +98,7 @@ import {
   useTouristsLive,
   useTouristsCountLive,
   useProTouristsLive,
+  useTouristDiveHistoryLive,
   useInvalidateLive,
   useLiveList,
   setTouristStatus,
@@ -152,6 +153,11 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
   const [viewing, setViewing] = useState<any>(null);
   const [rowBusy, setRowBusy] = useState<"suspend" | "renew" | null>(null);
   const [touristDrilldown, setTouristDrilldown] = useState<any>(null);
+  const activeHistoryTarget = touristDrilldown ?? viewing;
+  const liveDiveHistory = useTouristDiveHistoryLive(
+    (activeHistoryTarget as any)?._dbId,
+    activeHistoryTarget?.id,
+  );
 
   // Dive Instructors / Dive Masters View & Filter state (unified role)
   const activeTab = search.tab === "pros" ? "pros" : "all";
@@ -1206,6 +1212,24 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
     ],
   };
 
+  const getResolvedDiveHistory = (target: any) => {
+    if (!target) return [];
+    if (isLive && target._dbId) {
+      return (liveDiveHistory.data ?? []).map((d) => ({
+        date: d.date,
+        site: d.site,
+        depth: d.diveType,
+        divemaster: d.divemaster,
+        operator: d.operator,
+      }));
+    }
+    return touristDiveHistory[target.id] ?? [];
+  };
+  const isHistoryLoading =
+    isLive && Boolean((activeHistoryTarget as any)?._dbId) && liveDiveHistory.isLoading;
+  const viewingHistory = getResolvedDiveHistory(viewing);
+  const drilldownHistory = getResolvedDiveHistory(touristDrilldown);
+
   const filtered = useMemo(() => {
     return visibleTourists.filter((t) => {
       if (search.status !== "All" && t.status !== search.status) return false;
@@ -2039,6 +2063,68 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
                   }
                 />
               </div>
+              {/* Recent Dive History inside Tourist Profile Modal */}
+              <div className="space-y-2 pt-2 border-t border-border/60">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    <Waves className="size-3.5 text-primary" />
+                    <span>
+                      Dive History (
+                      {isHistoryLoading ? "…" : viewingHistory.length})
+                    </span>
+                  </div>
+                  {viewingHistory.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs text-primary"
+                      onClick={() => {
+                        const target = viewing;
+                        setViewing(null);
+                        setTouristDrilldown(target);
+                      }}
+                    >
+                      View Full History
+                      <ChevronRight className="size-3.5 ml-0.5" />
+                    </Button>
+                  )}
+                </div>
+                {isHistoryLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted-foreground rounded-lg border border-border/60 bg-muted/20">
+                    <Loader2 className="size-3.5 animate-spin text-primary" />
+                    Loading dive history…
+                  </div>
+                ) : viewingHistory.length === 0 ? (
+                  <div className="text-center py-4 text-xs text-muted-foreground rounded-lg border border-dashed border-border/70 bg-muted/20">
+                    No dive history recorded for this tourist.
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-border/60 overflow-hidden">
+                    <div className="divide-y divide-border/50 max-h-40 overflow-y-auto">
+                      {viewingHistory.slice(0, 5).map((dive, idx) => (
+                        <div
+                          key={idx}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-muted/40"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-foreground truncate">
+                              {dive.site}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground truncate">
+                              {dive.operator} · {dive.depth}
+                            </div>
+                          </div>
+                          <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+                            {dive.date}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="flex gap-2 pt-2">
                 <Button
                   variant="outline"
@@ -2645,7 +2731,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
             ? [
                 {
                   label: "Total Dives",
-                  value: touristDiveHistory[touristDrilldown.id]?.length ?? 0,
+                  value: isHistoryLoading ? "—" : drilldownHistory.length,
                   icon: Waves,
                 },
                 {
@@ -2669,14 +2755,25 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
                 <TableRow className="bg-secondary/50">
                   <TableHead>Date</TableHead>
                   <TableHead>Site</TableHead>
-                  <TableHead>Depth</TableHead>
+                  <TableHead>{isLive && touristDrilldown._dbId ? "Dive Type" : "Depth"}</TableHead>
                   <TableHead>Divemaster</TableHead>
                   <TableHead>Operator</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {(touristDiveHistory[touristDrilldown.id] ?? []).length ===
-                0 ? (
+                {isHistoryLoading ? (
+                  <TableRow>
+                    <TableCell
+                      colSpan={5}
+                      className="text-center py-6 text-muted-foreground"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Loader2 className="size-4 animate-spin text-primary" />
+                        Loading dive history…
+                      </span>
+                    </TableCell>
+                  </TableRow>
+                ) : drilldownHistory.length === 0 ? (
                   <TableRow>
                     <TableCell
                       colSpan={5}
@@ -2686,7 +2783,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
                     </TableCell>
                   </TableRow>
                 ) : (
-                  (touristDiveHistory[touristDrilldown.id] ?? []).map(
+                  drilldownHistory.map(
                     (dive, i) => (
                       <TableRow key={i}>
                         <TableCell className="font-mono text-xs">
