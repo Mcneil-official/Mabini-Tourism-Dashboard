@@ -1396,7 +1396,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
     if (filtered.length === 0) return;
     const filename = `mabini-tourist-registry-${new Date().toISOString().slice(0, 10)}.csv`;
     const headers = [
-      "Tourist ID",
+      "Eco Dive ID",
       "Full Name",
       "Nationality",
       "Dive Certification Level",
@@ -1538,7 +1538,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
           <div className="relative flex-1 max-w-md">
             <Search className="size-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
             <Input
-              placeholder="Search by name or ID…"
+              placeholder="Search by name or Eco Dive ID…"
               value={search.q}
               onChange={(e) => setFilters({ q: e.target.value })}
               className="pl-9"
@@ -1632,7 +1632,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
         <Table>
           <TableHeader>
             <TableRow className="bg-secondary/50">
-              <TableHead>Tourist ID</TableHead>
+              <TableHead>Eco Dive ID</TableHead>
               <TableHead>Name</TableHead>
               <TableHead>Nationality</TableHead>
               <TableHead>Dive Level</TableHead>
@@ -1657,7 +1657,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
             ) : (
               tPaged.map((t) => (
                 <TableRow
-                  key={t.id}
+                  key={(t as any)._dbId || t.id}
                   className="cursor-pointer hover:bg-muted/50 transition-colors"
                   onClick={() => setTouristDrilldown(t)}
                 >
@@ -1786,7 +1786,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
             <Table>
               <TableHeader>
                 <TableRow className="bg-secondary/50">
-                  <TableHead>Pro ID</TableHead>
+                  <TableHead>Eco Dive ID</TableHead>
                   <TableHead>Professional Name</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead>Accreditation Numbers</TableHead>
@@ -1815,7 +1815,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
                       .includes("instructor");
                     return (
                       <TableRow
-                        key={pro.id}
+                        key={(pro as any)._dbId || pro.id}
                         className="cursor-pointer hover:bg-muted/50 transition-colors"
                         onClick={() => setViewingPro(pro)}
                       >
@@ -2649,7 +2649,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
                   icon: Waves,
                 },
                 {
-                  label: "Tourist ID",
+                  label: "Eco Dive ID",
                   value: touristDrilldown.id,
                   icon: Users,
                 },

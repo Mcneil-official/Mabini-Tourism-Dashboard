@@ -452,9 +452,14 @@ function mapTouristRows(rows: any[]): LiveTouristRow[] {
       t.emergency_phone ??
       null;
 
+    const ecoRel = t.eco_dive_ids;
+    const ecoIdNumber: string | null = Array.isArray(ecoRel)
+      ? ecoRel[0]?.eco_id_number ?? null
+      : ecoRel?.eco_id_number ?? null;
+
     return {
       _dbId: t.id,
-      id: shortId(t.id),
+      id: ecoIdNumber || shortId(t.id),
       name: t.full_name,
       nationality: displayNationality(t.nationality) || null,
       level: diverType,
@@ -490,7 +495,7 @@ function mapTouristRows(rows: any[]): LiveTouristRow[] {
 }
 
 const TOURIST_COLUMNS =
-  "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent";
+  "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent, eco_dive_ids(eco_id_number)";
 const TOURIST_PAGE_SIZE = 1000;
 const TOURIST_CONCURRENCY = 4;
 
