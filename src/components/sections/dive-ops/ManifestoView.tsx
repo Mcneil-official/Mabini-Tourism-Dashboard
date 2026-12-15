@@ -1011,33 +1011,35 @@ export function ManifestoView() {
           </DialogHeader>
 
           {/* Scrollable Document Canvas Container */}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/40 dark:bg-muted/10 p-3 sm:p-6 md:p-8 flex flex-col items-center gap-4">
-            {viewing && viewing.rejectReason && (
-              <div className="w-full max-w-4xl rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive flex items-start gap-2">
-                <XCircle className="size-4 mt-0.5 shrink-0" />
-                <span>
-                  <strong>Rejection note:</strong> {viewing.rejectReason}
-                </span>
-              </div>
-            )}
-            {viewing && getManifestStatus(viewing) === "Pending" && (
-              <div className="w-full max-w-4xl rounded-lg border border-primary/20 bg-primary-soft/60 p-3 flex items-start gap-2 text-sm">
-                <AlertCircle className="size-4 text-primary mt-0.5 shrink-0" />
-                <span className="text-primary">
-                  Verify the vessel details, dive site, and diver roster before approving this manifesto.
-                </span>
-              </div>
-            )}
-            {viewing && (
-              <div className="w-full max-w-4xl bg-white shadow-xl rounded-xl overflow-hidden border border-slate-200 self-center">
-                <FormalManifestoPrint
-                  manifest={viewing}
-                  divers={modalDivers}
-                  inModal={true}
-                  showToolbar={false}
-                />
-              </div>
-            )}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-muted/40 dark:bg-muted/10 p-3 sm:p-6 md:p-8">
+            <div className="mx-auto w-full max-w-4xl space-y-4">
+              {viewing && viewing.rejectReason && (
+                <div className="w-full rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive flex items-start gap-2">
+                  <XCircle className="size-4 mt-0.5 shrink-0" />
+                  <span>
+                    <strong>Rejection note:</strong> {viewing.rejectReason}
+                  </span>
+                </div>
+              )}
+              {viewing && getManifestStatus(viewing) === "Pending" && (
+                <div className="w-full rounded-lg border border-primary/20 bg-primary-soft/60 p-3 flex items-start gap-2 text-sm">
+                  <AlertCircle className="size-4 text-primary mt-0.5 shrink-0" />
+                  <span className="text-primary">
+                    Verify the vessel details, dive site, and diver roster before approving this manifesto.
+                  </span>
+                </div>
+              )}
+              {viewing && (
+                <div className="w-full bg-white shadow-xl rounded-xl overflow-hidden border border-slate-200">
+                  <FormalManifestoPrint
+                    manifest={viewing}
+                    divers={modalDivers}
+                    inModal={true}
+                    showToolbar={false}
+                  />
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Sticky Modal Action Footer */}
