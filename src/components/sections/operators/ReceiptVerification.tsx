@@ -18,6 +18,7 @@ import {
   Shield,
   Loader2,
   AlertCircle,
+  AlertTriangle,
   FileImage,
   ZoomIn,
   CheckCircle2,
@@ -74,6 +75,10 @@ import { useFilters } from "@/hooks/useFilters";
 import { usePermission } from "@/hooks/usePermission";
 import { useGlobalDateRange } from "@/hooks/useGlobalDateRange";
 import { pushAuditLog } from "@/lib/audit";
+import {
+  detectDuplicateReceipts,
+  type DuplicateReceiptFlag,
+} from "@/lib/receipt-duplicates";
 import { requireLiveSession } from "@/lib/staff-auth";
 import {
   useLiveMode,
@@ -151,9 +156,19 @@ export function ReceiptVerification() {
     ids: string[];
     single: string | null;
   } | null>(null);
+  const [duplicatesOnly, setDuplicatesOnly] = useState(false);
+  const [confirmDuplicateVerify, setConfirmDuplicateVerify] = useState<
+    | { mode: "single"; id: string; flag: DuplicateReceiptFlag; receipt: any }
+    | { mode: "bulk"; flaggedIds: string[] }
+    | null
+  >(null);
+
+  const duplicateMap = useMemo(() => detectDuplicateReceipts(items), [items]);
+  const duplicateCount = duplicateMap.size;
 
   const filtered = useMemo(() => {
     return items.filter((r) => {
+      if (duplicatesOnly && !duplicateMap.has(r.id)) return false;
       if (search.status !== "All" && r.status !== search.status) return false;
       if (search.q) {
         const q = search.q.toLowerCase();
@@ -169,6 +184,8 @@ export function ReceiptVerification() {
     });
   }, [
     items,
+    duplicatesOnly,
+    duplicateMap,
     search.q,
     search.status,
     inRange,
@@ -221,10 +238,31 @@ export function ReceiptVerification() {
     activeFilters.push({ key: "status", label: `Status: ${search.status}` });
   if (search.q)
     activeFilters.push({ key: "q", label: `Search: "${search.q}"` });
+  if (duplicatesOnly)
+    activeFilters.push({ key: "duplicates", label: "Flagged: Duplicate Ref #" });
 
   const handleRemoveFilter = (key: string) => {
     if (key === "q") setFilters({ q: "" });
     else if (key === "status") setFilters({ status: "All" });
+    else if (key === "duplicates") setDuplicatesOnly(false);
+  };
+
+  const requestVerify = (r: any) => {
+    const flag = duplicateMap.get(r.id);
+    if (flag) {
+      setConfirmDuplicateVerify({ mode: "single", id: r.id, flag, receipt: r });
+      return;
+    }
+    decide(r.id, "Verified");
+  };
+
+  const requestBulkVerify = () => {
+    const flaggedIds = [...selected].filter((id) => duplicateMap.has(id));
+    if (flaggedIds.length > 0) {
+      setConfirmDuplicateVerify({ mode: "bulk", flaggedIds });
+      return;
+    }
+    bulkDecide("Approved");
   };
 
   const decide = async (
@@ -502,6 +540,29 @@ export function ReceiptVerification() {
             }`}
       </div>
 
+      {duplicateCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              <strong>
+                {duplicateCount} receipt{duplicateCount !== 1 ? "s" : ""}
+              </strong>{" "}
+              flagged with duplicate reference numbers or receipts. Review carefully before verifying.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={duplicatesOnly ? "default" : "outline"}
+            className="h-7 text-xs shrink-0"
+            onClick={() => setDuplicatesOnly((v) => !v)}
+          >
+            {duplicatesOnly ? "Show All Receipts" : `Show Duplicates Only (${duplicateCount})`}
+          </Button>
+        </div>
+      )}
+
       {selected.size > 0 && (
         <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-primary/20 bg-primary-soft/30 animate-fade-in">
           <Checkbox
@@ -527,7 +588,7 @@ export function ReceiptVerification() {
               variant="ghost"
               className="h-7 px-2.5 text-success hover:bg-success/10"
               disabled={bulkBusy}
-              onClick={() => bulkDecide("Approved")}
+              onClick={requestBulkVerify}
             >
               {bulkBusy ? (
                 <Loader2 className="size-3.5 animate-spin" />
@@ -566,6 +627,7 @@ export function ReceiptVerification() {
             const settled = r.status !== "Pending";
             const b = busy[r.id];
             const approved = r.status === "Approved";
+            const dupFlag = duplicateMap.get(r.id);
             return (
               <Card
                 key={r.id}
@@ -576,7 +638,11 @@ export function ReceiptVerification() {
                       ? "border-destructive/40 opacity-80"
                       : selected.has(r.id)
                         ? "ring-2 ring-primary/40"
-                        : "hover:shadow-glow"
+                        : dupFlag
+                          ? dupFlag.hasApprovedMatch
+                            ? "border-destructive/60 ring-1 ring-destructive/30 hover:shadow-glow"
+                            : "border-amber-500/60 ring-1 ring-amber-500/30 hover:shadow-glow"
+                          : "hover:shadow-glow"
                 }`}
               >
                 <div className="relative">
@@ -628,6 +694,18 @@ export function ReceiptVerification() {
                     <div className="absolute top-3 right-3 pointer-events-none">
                       <StatusBadge status={r.status} />
                     </div>
+                    {dupFlag && (
+                      <div
+                        className={`absolute top-3 left-3 z-10 pointer-events-none inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide shadow-sm ${
+                          dupFlag.hasApprovedMatch
+                            ? "bg-destructive text-destructive-foreground"
+                            : "bg-amber-500 text-white"
+                        }`}
+                      >
+                        <AlertTriangle className="size-3" />
+                        {dupFlag.isDuplicateRef ? "Duplicate Ref #" : "Duplicate Receipt"}
+                      </div>
+                    )}
                   </button>
                 </div>
                 <div className="p-4 space-y-2">
@@ -662,6 +740,32 @@ export function ReceiptVerification() {
                     <span className="font-mono truncate">Ref: {r.ref}</span>
                     <span className="shrink-0">{r.date}</span>
                   </div>
+                  {dupFlag && (
+                    <div
+                      className={`rounded-md px-2.5 py-1.5 text-[11px] flex items-start gap-1.5 ${
+                        dupFlag.hasApprovedMatch
+                          ? "bg-destructive/10 text-destructive border border-destructive/25"
+                          : "bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30"
+                      }`}
+                    >
+                      <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
+                      <span className="min-w-0 leading-snug">
+                        <strong>
+                          {dupFlag.isDuplicateRef
+                            ? "Duplicate Reference #:"
+                            : "Duplicate Receipt File:"}
+                        </strong>{" "}
+                        Matches{" "}
+                        {dupFlag.matches
+                          .slice(0, 2)
+                          .map((m) => `#${m.id} (${m.status})`)
+                          .join(", ")}
+                        {dupFlag.matches.length > 2
+                          ? ` +${dupFlag.matches.length - 2} more`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex gap-2 pt-2">
                     {settled ? (
                       <div
@@ -700,7 +804,7 @@ export function ReceiptVerification() {
                           size="sm"
                           disabled={!!b}
                           className="flex-1 bg-success text-success-foreground hover:opacity-90"
-                          onClick={() => decide(r.id, "Verified")}
+                          onClick={() => requestVerify(r)}
                         >
                           {b === "approve" ? (
                             <Loader2 className="size-4 mr-1 animate-spin" />
@@ -750,6 +854,36 @@ export function ReceiptVerification() {
                   <span>
                     <strong>Rejection note:</strong> {viewing.rejectReason}
                   </span>
+                </div>
+              )}
+              {duplicateMap.get(viewing.id) && (
+                <div
+                  className={`rounded-lg border p-3 text-xs space-y-1.5 ${
+                    duplicateMap.get(viewing.id)!.hasApprovedMatch
+                      ? "border-destructive/40 bg-destructive/10 text-destructive"
+                      : "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-sm">
+                    <AlertTriangle className="size-4 shrink-0" />
+                    <span>
+                      {duplicateMap.get(viewing.id)!.isDuplicateRef
+                        ? "Duplicate Reference Number Detected"
+                        : "Duplicate Receipt File Detected"}
+                    </span>
+                  </div>
+                  <p>
+                    {duplicateMap.get(viewing.id)!.hasApprovedMatch
+                      ? "Warning: This reference number / receipt already matches an Approved transaction."
+                      : "This reference number / receipt also appears on another submission:"}
+                  </p>
+                  <ul className="space-y-1 pt-0.5 font-mono text-[11px]">
+                    {duplicateMap.get(viewing.id)!.matches.map((m) => (
+                      <li key={m.id}>
+                        • #{m.id} — {m.operator} · {m.amount} · {m.date} ({m.status})
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
               <div className="rounded-lg border border-primary/20 bg-primary-soft/60 p-3 flex items-start gap-2 text-sm">
@@ -803,7 +937,7 @@ export function ReceiptVerification() {
             <Button
               className="bg-success text-success-foreground"
               disabled={!viewing || !!busy[viewing?.id]}
-              onClick={() => viewing && decide(viewing.id, "Verified")}
+              onClick={() => viewing && requestVerify(viewing)}
             >
               {viewing && busy[viewing.id] === "approve" ? (
                 <Loader2 className="size-4 mr-1 animate-spin" />
@@ -811,6 +945,75 @@ export function ReceiptVerification() {
                 <Check className="size-4 mr-1" />
               )}
               Verify
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!confirmDuplicateVerify}
+        onOpenChange={(o) => !o && setConfirmDuplicateVerify(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
+              <AlertTriangle className="size-5 text-amber-500" />
+              Duplicate Reference Number Warning
+            </DialogTitle>
+            <DialogDescription className="pt-1">
+              {confirmDuplicateVerify?.mode === "single"
+                ? `Receipt #${confirmDuplicateVerify.id} (${confirmDuplicateVerify.receipt?.operator}) shares a duplicate reference number or receipt file with another submission.`
+                : `${confirmDuplicateVerify?.flaggedIds.length ?? 0} of your selected receipts are flagged with duplicate reference numbers or receipt files.`}
+            </DialogDescription>
+          </DialogHeader>
+          {confirmDuplicateVerify?.mode === "single" && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-1.5 text-amber-900 dark:text-amber-200">
+              <div className="font-semibold">
+                Ref: {confirmDuplicateVerify.receipt?.ref}
+              </div>
+              <div className="space-y-1 font-mono text-[11px]">
+                {confirmDuplicateVerify.flag.matches.map((m) => (
+                  <div key={m.id}>
+                    • Matches #{m.id} — {m.operator} · {m.amount} · {m.date} ({m.status})
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              variant="outline"
+              onClick={() => setConfirmDuplicateVerify(null)}
+            >
+              Cancel
+            </Button>
+            {confirmDuplicateVerify?.mode === "single" && (
+              <Button
+                variant="outline"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10"
+                onClick={() => {
+                  const id = confirmDuplicateVerify.id;
+                  setConfirmDuplicateVerify(null);
+                  setRejectDialog({ ids: [id], single: id });
+                }}
+              >
+                <X className="size-4 mr-1" /> Reject Instead
+              </Button>
+            )}
+            <Button
+              className="bg-amber-600 text-white hover:bg-amber-700"
+              onClick={() => {
+                const pending = confirmDuplicateVerify;
+                setConfirmDuplicateVerify(null);
+                if (!pending) return;
+                if (pending.mode === "single") {
+                  decide(pending.id, "Verified");
+                } else {
+                  bulkDecide("Approved");
+                }
+              }}
+            >
+              <Check className="size-4 mr-1" /> Verify Anyway
             </Button>
           </DialogFooter>
         </DialogContent>

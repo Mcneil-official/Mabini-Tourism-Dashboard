@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { escapeCsvCell, buildCsvContent } from "../src/lib/export-utils.ts";
+import { detectDuplicateReceipts } from "../src/lib/receipt-duplicates.ts";
 
 const rootDir = process.cwd();
 
@@ -156,4 +157,73 @@ test("Security: Payment QR & config editing is restricted to Super Admin only", 
     /is_to_staff\(\)/i,
     "Migration 065 must not allow is_to_staff() to write payment_config or payment-assets"
   );
+});
+
+test("Data Integrity: detectDuplicateReceipts flags duplicate reference numbers and receipt files", () => {
+  const flags = detectDuplicateReceipts([
+    {
+      id: "R-1",
+      operator: "Anilao Resort",
+      ref: "GC-1234 5678",
+      date: "2026-12-01",
+      amount: "₱1,000",
+      status: "Approved",
+      receiptPath: "receipts/a.jpg",
+    },
+    {
+      id: "R-2",
+      operator: "Anilao Resort",
+      ref: "gc12345678",
+      date: "2026-12-02",
+      amount: "₱1,000",
+      status: "Pending",
+      receiptPath: "receipts/b.jpg",
+    },
+    {
+      id: "R-3",
+      operator: "Other Resort",
+      ref: "GC-99999999",
+      date: "2026-12-02",
+      amount: "₱500",
+      status: "Pending",
+      receiptPath: "receipts/a.jpg",
+    },
+    {
+      id: "R-4",
+      operator: "No Ref A",
+      ref: "—",
+      date: "2026-12-02",
+      amount: "₱500",
+      status: "Pending",
+      receiptPath: null,
+    },
+    {
+      id: "R-5",
+      operator: "No Ref B",
+      ref: "—",
+      date: "2026-12-02",
+      amount: "₱500",
+      status: "Pending",
+      receiptPath: null,
+    },
+  ]);
+
+  // R-2 matches R-1 by normalized reference number (and R-1 is already Approved)
+  const f2 = flags.get("R-2");
+  assert.ok(f2, "R-2 must be flagged as duplicate");
+  assert.equal(f2.isDuplicateRef, true);
+  assert.equal(f2.isDuplicateFile, false);
+  assert.equal(f2.hasApprovedMatch, true);
+  assert.equal(f2.matches[0].id, "R-1");
+
+  // R-3 matches R-1 by duplicate receiptPath even though ref differs
+  const f3 = flags.get("R-3");
+  assert.ok(f3, "R-3 must be flagged for duplicate receipt file");
+  assert.equal(f3.isDuplicateRef, false);
+  assert.equal(f3.isDuplicateFile, true);
+  assert.equal(f3.hasApprovedMatch, true);
+
+  // Placeholders like "—" must never be falsely flagged
+  assert.equal(flags.has("R-4"), false);
+  assert.equal(flags.has("R-5"), false);
 });
