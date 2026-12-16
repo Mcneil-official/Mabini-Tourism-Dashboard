@@ -6,6 +6,12 @@ import { escapeCsvCell, buildCsvContent } from "../src/lib/export-utils.ts";
 import { detectDuplicateReceipts } from "../src/lib/receipt-duplicates.ts";
 import { detectDuplicateManifests } from "../src/lib/manifest-duplicates.ts";
 import { resolveTouristStatus } from "../src/lib/tourist-status.ts";
+import {
+  normalizeDiveTypeLabel,
+  filterManifestsForReport,
+  mergeNormalizedDiveTypes,
+  buildEstablishmentSubmissionSummary,
+} from "../src/lib/report-helpers.ts";
 
 const rootDir = process.cwd();
 
@@ -328,4 +334,59 @@ test("Data Integrity: resolveTouristStatus only marks tourists Active when manif
     }),
     "Suspended"
   );
+});
+
+test("Data Integrity: report-helpers handles date boundaries, establishment/status filters, normalization, and submission summaries", () => {
+  // 1. Dive type normalization merges "Free Diving" -> "Freediving"
+  assert.equal(normalizeDiveTypeLabel("Free Diving"), "Freediving");
+  assert.equal(normalizeDiveTypeLabel("freediving"), "Freediving");
+  assert.equal(normalizeDiveTypeLabel("scuba"), "Scuba Diving");
+  const merged = mergeNormalizedDiveTypes([
+    { name: "Free Diving", manifests: 2, dives: 6 },
+    { name: "Freediving", manifests: 1, dives: 4 },
+    { name: "Scuba Diving", manifests: 3, dives: 10 },
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find((r) => r.name === "Freediving")?.dives, 10);
+  assert.equal(merged.find((r) => r.name === "Freediving")?.percentage, 50);
+
+  // 2. Inclusive date boundaries (first day, last day, single-day, empty range, multi-month)
+  const sample = [
+    { id: "M-1", operator: "Anilao Resort", date: "2026-11-01", divers: 4, status: "Approved", diveType: "Free Diving" },
+    { id: "M-2", operator: "Anilao Resort", date: "2026-11-15", divers: 6, status: "Pending", diveType: "Scuba Diving" },
+    { id: "M-3", operator: "Blue Dive Shop", date: "2026-12-01", divers: 3, status: "Rejected", diveType: "Freediving" },
+  ];
+  assert.equal(
+    filterManifestsForReport(sample, { establishment: "All", status: "All", from: "2026-11-01", to: "2026-11-01" }).length,
+    1
+  );
+  assert.equal(
+    filterManifestsForReport(sample, { establishment: "All", status: "All", from: "2026-10-01", to: "2026-10-31" }).length,
+    0
+  );
+  assert.equal(
+    filterManifestsForReport(sample, { establishment: "All", status: "All", from: "2026-11-01", to: "2026-12-01" }).length,
+    3
+  );
+  assert.equal(
+    filterManifestsForReport(sample, { establishment: "Anilao Resort", status: "Approved", from: "2026-11-01", to: "2026-12-31" }).length,
+    1
+  );
+  assert.equal(
+    filterManifestsForReport(sample, { establishment: "Blue Dive Shop", status: "Rejected", from: "2026-11-01", to: "2026-12-31" }).length,
+    1
+  );
+
+  // 3. Last Submission Date per Establishment summary
+  const summary = buildEstablishmentSubmissionSummary(
+    ["Anilao Resort", "Blue Dive Shop", "Silent Resort"],
+    sample,
+    { from: "2026-11-01", to: "2026-11-30" }
+  );
+  const anilao = summary.find((s) => s.name === "Anilao Resort");
+  const silent = summary.find((s) => s.name === "Silent Resort");
+  assert.equal(anilao?.submittedInRange, 2);
+  assert.equal(anilao?.lastSubmissionDate, "2026-11-15");
+  assert.equal(silent?.submittedInRange, 0);
+  assert.equal(silent?.lastSubmissionDate, null);
 });
