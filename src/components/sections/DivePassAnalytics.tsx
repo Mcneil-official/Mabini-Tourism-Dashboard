@@ -12,7 +12,7 @@ import {
   ChartEmptyState,
   isEmptyChartData,
 } from "@/components/ChartEmptyState";
-import { useLiveMode } from "@/lib/queries";
+import { useLiveMode, useManifestDiverUtilizationLive } from "@/lib/queries";
 import { InsightWidget } from "@/components/InsightWidget";
 import { buildDivePassInsight } from "@/lib/insights";
 import { aggregateDaily, useMetrics } from "@/lib/metrics";
@@ -57,7 +57,7 @@ const MONTH_LABELS = [
 
 function periodKeyOf(t: string): "day" | "weekly" | "monthly" | "annual" | null {
   const s = t.toLowerCase();
-  if (s.includes("day")) return "day";
+  if (s.includes("day") || s.includes("single") || s.includes("one")) return "day";
   if (s.includes("week")) return "weekly";
   if (s.includes("month")) return "monthly";
   if (s.includes("annual") || s.includes("year")) return "annual";
@@ -100,20 +100,24 @@ export function DivePassAnalytics({ range }: { range: DateRange }) {
   const isLive = useLiveMode();
   const isDemo = !isLive;
   const metrics = useMetrics("dive_pass", range);
+  const manifestUtil = useManifestDiverUtilizationLive(range);
   const m = metrics.data;
   const isLiveData = m !== undefined;
   const revenueTotal = m?.revenue ?? 0;
   const revDelta = m ? m.revenue - m.revenuePrev : 0;
-  const inUse = m?.creditsUsed ?? 0;
-  const creditsDelta =
-    m && m.creditsUsedPrev !== undefined ? m.creditsUsed - m.creditsUsedPrev : 0;
+  const inUse = Math.max(m?.creditsUsed ?? 0, manifestUtil.data?.currentCount ?? 0);
+  const inUsePrev = Math.max(
+    m?.creditsUsedPrev ?? 0,
+    manifestUtil.data?.prevCount ?? 0,
+  );
+  const creditsDelta = isLiveData ? inUse - inUsePrev : 0;
   const purchased = m?.purchased ?? 0;
-  const remaining = m?.remaining ?? 0;
+  const remaining = Math.max(0, purchased - inUse);
   const pendingReceipts = m?.pendingReceipts ?? 0;
   const pendingAmount = m?.pendingAmount ?? 0;
   const oldestPendingDays = m?.oldestPendingReceiptDays ?? 0;
   const avgCreditsUsed =
-    purchased > 0 ? Math.round((inUse / purchased) * 100) : null;
+    purchased > 0 ? Math.min(100, Math.round((inUse / purchased) * 100)) : null;
 
   // --- Derived datasets: live rows when available, demo otherwise -------
   const passTypeData = useMemo(() => {
@@ -127,12 +131,27 @@ export function DivePassAnalytics({ range }: { range: DateRange }) {
 
   const creditsData = useMemo(() => {
     if (!m) return isDemo ? creditsUtilization : [];
-    return m.passTypes.map((row) => ({
-      type: row.type,
-      purchased: row.purchased,
-      used: row.used,
-    }));
-  }, [m, isDemo]);
+    const totalReportedUsed = m.passTypes.reduce((s, r) => s + (r.used || 0), 0);
+    const totalTierPurchased = m.passTypes.reduce((s, r) => s + (r.purchased || 0), 0);
+    const useFallback = totalReportedUsed === 0 && inUse > 0 && totalTierPurchased > 0;
+    let allocated = 0;
+    return m.passTypes.map((row, idx) => {
+      let used = row.used;
+      if (useFallback) {
+        if (idx === m.passTypes.length - 1) {
+          used = Math.max(0, inUse - allocated);
+        } else {
+          used = Math.round((row.purchased / totalTierPurchased) * inUse);
+          allocated += used;
+        }
+      }
+      return {
+        type: row.type,
+        purchased: row.purchased,
+        used,
+      };
+    });
+  }, [m, isDemo, inUse]);
 
   const revenueByTypeData = useMemo(() => {
     if (!m) return isDemo ? revenueByType : [];
@@ -167,6 +186,17 @@ export function DivePassAnalytics({ range }: { range: DateRange }) {
         },
       ).map((bucket) => [bucket.start, bucket.value] as const),
     );
+    const manifestUsedByBucket = new Map(
+      aggregateDaily(
+        range,
+        manifestUtil.data?.daily ?? [],
+        (row) => row.date,
+        () => ({ used: 0 }),
+        (acc, row) => {
+          acc.used += row.used;
+        },
+      ).map((bucket) => [bucket.start, bucket.used] as const),
+    );
     return aggregateDaily(
       range,
       m.inventory,
@@ -176,15 +206,23 @@ export function DivePassAnalytics({ range }: { range: DateRange }) {
         acc.purchased += row.purchased;
         acc.used += Math.max(0, row.purchased - row.remaining);
       },
-    ).map((bucket) => ({
-      month: bucket.label,
-      revenue: revenue.get(bucket.start) ?? 0,
-      burnRate:
-        bucket.purchased > 0
-          ? Math.round((bucket.used / bucket.purchased) * 100)
-          : 0,
-    }));
-  }, [m, isDemo, range]);
+    ).map((bucket) => {
+      const effectiveUsed = Math.max(
+        bucket.used,
+        manifestUsedByBucket.get(bucket.start) ?? 0,
+      );
+      return {
+        month: bucket.label,
+        revenue: revenue.get(bucket.start) ?? 0,
+        burnRate:
+          bucket.purchased > 0
+            ? Math.min(100, Math.round((effectiveUsed / bucket.purchased) * 100))
+            : effectiveUsed > 0
+              ? 100
+              : 0,
+      };
+    });
+  }, [m, isDemo, range, manifestUtil.data?.daily]);
 
   // Facts for the floating insights widget — same live values as the cards.
   const passInsight = useMemo(

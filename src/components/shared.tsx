@@ -422,6 +422,8 @@ export function SectionCard({
 export function StatusBadge({ status }: { status: string }) {
   const map: Record<string, string> = {
     Active: "bg-success/10 text-success border-success/20",
+    Ready: "bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25",
+    Inactive: "bg-muted text-muted-foreground border-border",
     Approved: "bg-success/10 text-success border-success/20",
     Completed: "bg-success/10 text-success border-success/20",
     Published: "bg-success/10 text-success border-success/20",

@@ -25,6 +25,7 @@ import {
   Shield,
   Loader2,
   AlertCircle,
+  AlertTriangle,
   Printer,
   ExternalLink,
   FileDown,
@@ -87,6 +88,10 @@ import { useFilters } from "@/hooks/useFilters";
 import { usePermission } from "@/hooks/usePermission";
 import { useGlobalDateRange } from "@/hooks/useGlobalDateRange";
 import { pushAuditLog } from "@/lib/audit";
+import {
+  detectDuplicateManifests,
+  type DuplicateManifestFlag,
+} from "@/lib/manifest-duplicates";
 import { requireLiveSession } from "@/lib/staff-auth";
 import {
   downloadBlob,
@@ -178,8 +183,17 @@ export function ManifestoView() {
     ids: string[];
     single: string | null;
   } | null>(null);
+  const [duplicatesOnly, setDuplicatesOnly] = useState(false);
+  const [confirmDuplicateVerify, setConfirmDuplicateVerify] = useState<
+    | { mode: "single"; id: string; flag: DuplicateManifestFlag; manifest: any }
+    | { mode: "bulk"; flaggedIds: string[] }
+    | null
+  >(null);
   const [forwardDialog, setForwardDialog] = useState<string[] | null>(null);
   const [forwardBusy, setForwardBusy] = useState(false);
+
+  const duplicateMap = useMemo(() => detectDuplicateManifests(items), [items]);
+  const duplicateCount = duplicateMap.size;
 
   const liveSitesQuery = useDiveSitesLive();
   const sitePhotoMap = useMemo(() => {
@@ -292,6 +306,7 @@ export function ManifestoView() {
 
   const filtered = useMemo(() => {
     return items.filter((m) => {
+      if (duplicatesOnly && !duplicateMap.has(m.id)) return false;
       const mStatus = getManifestStatus(m);
       if (search.status !== "All" && mStatus !== search.status) return false;
       if (search.site !== "All" && m.site !== search.site) return false;
@@ -309,6 +324,8 @@ export function ManifestoView() {
     });
   }, [
     items,
+    duplicatesOnly,
+    duplicateMap,
     search.status,
     search.q,
     search.site,
@@ -339,11 +356,32 @@ export function ManifestoView() {
     activeFilters.push({ key: "site", label: `Site: ${search.site}` });
   if (search.q)
     activeFilters.push({ key: "q", label: `Search: "${search.q}"` });
+  if (duplicatesOnly)
+    activeFilters.push({ key: "duplicates", label: "Flagged: Duplicate Manifesto" });
 
   const handleRemoveFilter = (key: string) => {
     if (key === "q") setFilters({ q: "" });
     else if (key === "site") setFilters({ site: "All" });
     else if (key === "status") setFilters({ status: "All" });
+    else if (key === "duplicates") setDuplicatesOnly(false);
+  };
+
+  const requestVerify = (m: any) => {
+    const flag = duplicateMap.get(m.id);
+    if (flag) {
+      setConfirmDuplicateVerify({ mode: "single", id: m.id, flag, manifest: m });
+      return;
+    }
+    decide(m.id, "Verified");
+  };
+
+  const requestBulkVerify = () => {
+    const flaggedIds = [...selected].filter((id) => duplicateMap.has(id));
+    if (flaggedIds.length > 0) {
+      setConfirmDuplicateVerify({ mode: "bulk", flaggedIds });
+      return;
+    }
+    bulkDecide("Approved");
   };
 
   const openViewing = (m: FormalManifest) => {
@@ -731,6 +769,29 @@ export function ManifestoView() {
         </Button>
       </div>
 
+      {duplicateCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              <strong>
+                {duplicateCount} manifesto{duplicateCount !== 1 ? "s" : ""}
+              </strong>{" "}
+              flagged as identical / duplicate submissions. Review carefully before verifying.
+            </span>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={duplicatesOnly ? "default" : "outline"}
+            className="h-7 text-xs shrink-0"
+            onClick={() => setDuplicatesOnly((v) => !v)}
+          >
+            {duplicatesOnly ? "Show All Manifestos" : `Show Duplicates Only (${duplicateCount})`}
+          </Button>
+        </div>
+      )}
+
       {selected.size > 0 && (
         <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-primary/20 bg-primary-soft/30 animate-fade-in">
           <Checkbox
@@ -756,7 +817,7 @@ export function ManifestoView() {
               variant="ghost"
               className="h-7 px-2.5 text-success hover:bg-success/10"
               disabled={bulkBusy}
-              onClick={() => bulkDecide("Approved")}
+              onClick={requestBulkVerify}
               title="Verify selected manifestos"
             >
               {bulkBusy ? (
@@ -828,6 +889,7 @@ export function ManifestoView() {
             const approved = mStatus === "Approved";
             const b = busy[m.id];
             const rb = rowBusy[m.id];
+            const dupFlag = duplicateMap.get(m.id);
             return (
               <Card
                 key={m.id}
@@ -838,13 +900,18 @@ export function ManifestoView() {
                       ? "border-destructive/40 opacity-80"
                       : selected.has(m.id)
                         ? "ring-2 ring-primary/40"
-                        : "hover:shadow-glow"
+                        : dupFlag
+                          ? dupFlag.hasApprovedMatch
+                            ? "border-destructive/60 ring-1 ring-destructive/30 hover:shadow-glow"
+                            : "border-amber-500/60 ring-1 ring-amber-500/30 hover:shadow-glow"
+                          : "hover:shadow-glow"
                 }`}
               >
                 <ManifestoMiniPreview
                   manifest={m}
                   status={mStatus}
                   rejectReason={(m as any).rejectReason}
+                  duplicateFlag={dupFlag}
                   onClick={() => openViewing(m)}
                 />
                 <div className="p-4 space-y-2">
@@ -922,6 +989,27 @@ export function ManifestoView() {
                       </Button>
                     </div>
                   </div>
+                  {dupFlag && (
+                    <div
+                      className={`rounded-md px-2.5 py-1.5 text-[11px] flex items-start gap-1.5 ${
+                        dupFlag.hasApprovedMatch
+                          ? "bg-destructive/10 text-destructive border border-destructive/25"
+                          : "bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-500/30"
+                      }`}
+                    >
+                      <AlertTriangle className="size-3.5 shrink-0 mt-0.5" />
+                      <span className="min-w-0 leading-snug">
+                        <strong>Duplicate Manifesto:</strong> Identical to{" "}
+                        {dupFlag.matches
+                          .slice(0, 2)
+                          .map((peer) => `#${peer.id} (${peer.status})`)
+                          .join(", ")}
+                        {dupFlag.matches.length > 2
+                          ? ` +${dupFlag.matches.length - 2} more`
+                          : ""}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex gap-2 pt-2">
                     {settled ? (
                       <div
@@ -960,7 +1048,7 @@ export function ManifestoView() {
                           size="sm"
                           disabled={!!b}
                           className="flex-1 bg-success text-success-foreground hover:opacity-90"
-                          onClick={() => decide(m.id, "Verified")}
+                          onClick={() => requestVerify(m)}
                         >
                           {b === "approve" ? (
                             <Loader2 className="size-4 mr-1 animate-spin" />
@@ -1019,6 +1107,32 @@ export function ManifestoView() {
                   <span>
                     <strong>Rejection note:</strong> {viewing.rejectReason}
                   </span>
+                </div>
+              )}
+              {viewing && duplicateMap.get(viewing.id) && (
+                <div
+                  className={`w-full rounded-lg border p-3 text-xs space-y-1.5 ${
+                    duplicateMap.get(viewing.id)!.hasApprovedMatch
+                      ? "border-destructive/40 bg-destructive/10 text-destructive"
+                      : "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-sm">
+                    <AlertTriangle className="size-4 shrink-0" />
+                    <span>Identical / Duplicate Manifesto Detected</span>
+                  </div>
+                  <p>
+                    {duplicateMap.get(viewing.id)!.hasApprovedMatch
+                      ? "Warning: An identical manifesto (same operator, date, dive site, and diver roster) has already been Approved."
+                      : "An identical manifesto (same operator, date, dive site, and diver roster) already exists:"}
+                  </p>
+                  <ul className="space-y-1 pt-0.5 font-mono text-[11px]">
+                    {duplicateMap.get(viewing.id)!.matches.map((peer) => (
+                      <li key={peer.id}>
+                        • #{peer.id} — {peer.operator} · {peer.site} · {peer.date} · {peer.divers} divers ({peer.status})
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
               {viewing && getManifestStatus(viewing) === "Pending" && (
@@ -1127,7 +1241,7 @@ export function ManifestoView() {
                       size="sm"
                       className="h-8 bg-success text-success-foreground hover:opacity-90"
                       disabled={!!busy[viewing.id]}
-                      onClick={() => decide(viewing.id, "Verified")}
+                      onClick={() => requestVerify(viewing)}
                     >
                       {busy[viewing.id] === "approve" ? (
                         <Loader2 className="size-4 mr-1 animate-spin" />
@@ -1141,6 +1255,75 @@ export function ManifestoView() {
               </div>
             </DialogFooter>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={!!confirmDuplicateVerify}
+        onOpenChange={(o) => !o && setConfirmDuplicateVerify(null)}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-700 dark:text-amber-400">
+              <AlertTriangle className="size-5 text-amber-500" />
+              Duplicate Manifesto Warning
+            </DialogTitle>
+            <DialogDescription className="pt-1">
+              {confirmDuplicateVerify?.mode === "single"
+                ? `Manifesto #${confirmDuplicateVerify.id} (${confirmDuplicateVerify.manifest?.operator}) is identical to another submitted manifesto.`
+                : `${confirmDuplicateVerify?.flaggedIds.length ?? 0} of your selected manifestos are flagged as identical duplicates.`}
+            </DialogDescription>
+          </DialogHeader>
+          {confirmDuplicateVerify?.mode === "single" && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-1.5 text-amber-900 dark:text-amber-200">
+              <div className="font-semibold">
+                {confirmDuplicateVerify.manifest?.site} · {confirmDuplicateVerify.manifest?.date} · {confirmDuplicateVerify.manifest?.divers} divers
+              </div>
+              <div className="space-y-1 font-mono text-[11px]">
+                {confirmDuplicateVerify.flag.matches.map((peer) => (
+                  <div key={peer.id}>
+                    • Matches #{peer.id} — {peer.operator} · {peer.site} · {peer.date} ({peer.status})
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              variant="outline"
+              onClick={() => setConfirmDuplicateVerify(null)}
+            >
+              Cancel
+            </Button>
+            {confirmDuplicateVerify?.mode === "single" && (
+              <Button
+                variant="outline"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10"
+                onClick={() => {
+                  const id = confirmDuplicateVerify.id;
+                  setConfirmDuplicateVerify(null);
+                  setRejectDialog({ ids: [id], single: id });
+                }}
+              >
+                <X className="size-4 mr-1" /> Reject Instead
+              </Button>
+            )}
+            <Button
+              className="bg-amber-600 text-white hover:bg-amber-700"
+              onClick={() => {
+                const pending = confirmDuplicateVerify;
+                setConfirmDuplicateVerify(null);
+                if (!pending) return;
+                if (pending.mode === "single") {
+                  decide(pending.id, "Verified");
+                } else {
+                  bulkDecide("Approved");
+                }
+              }}
+            >
+              <Check className="size-4 mr-1" /> Verify Anyway
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -1646,6 +1829,7 @@ interface ManifestoMiniPreviewProps {
   manifest: FormalManifest;
   status: "Pending" | "Approved" | "Rejected";
   rejectReason?: string | null;
+  duplicateFlag?: DuplicateManifestFlag;
   onClick: () => void;
 }
 
@@ -1653,6 +1837,7 @@ function ManifestoMiniPreview({
   manifest,
   status,
   rejectReason,
+  duplicateFlag,
   onClick,
 }: ManifestoMiniPreviewProps) {
   const settled = status !== "Pending";
@@ -1838,6 +2023,19 @@ function ManifestoMiniPreview({
       <div className="absolute top-3 right-3 z-20 pointer-events-none">
         <StatusBadge status={status} />
       </div>
+
+      {duplicateFlag && (
+        <div
+          className={`absolute top-3 left-3 z-20 pointer-events-none inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide shadow-sm ${
+            duplicateFlag.hasApprovedMatch
+              ? "bg-destructive text-destructive-foreground"
+              : "bg-amber-500 text-white"
+          }`}
+        >
+          <AlertTriangle className="size-3" />
+          Duplicate Manifesto
+        </div>
+      )}
 
       {/* Hover action overlay */}
       <div className="absolute inset-0 z-20 bg-slate-900/15 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center pointer-events-none">

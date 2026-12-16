@@ -1576,7 +1576,7 @@ export function TouristMgmtPage({ session }: { session?: StaffSession | null }) 
               <SelectValue placeholder="Status" />
             </SelectTrigger>
             <SelectContent>
-              {["All", "Active", "Expired", "Suspended"].map((s) => (
+              {["All", "Active", "Ready", "Inactive", "Expired", "Suspended"].map((s) => (
                 <SelectItem key={s} value={s}>
                   {s}
                 </SelectItem>

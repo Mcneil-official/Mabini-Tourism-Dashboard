@@ -4,6 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { escapeCsvCell, buildCsvContent } from "../src/lib/export-utils.ts";
 import { detectDuplicateReceipts } from "../src/lib/receipt-duplicates.ts";
+import { detectDuplicateManifests } from "../src/lib/manifest-duplicates.ts";
+import { resolveTouristStatus } from "../src/lib/tourist-status.ts";
 
 const rootDir = process.cwd();
 
@@ -226,4 +228,104 @@ test("Data Integrity: detectDuplicateReceipts flags duplicate reference numbers 
   // Placeholders like "—" must never be falsely flagged
   assert.equal(flags.has("R-4"), false);
   assert.equal(flags.has("R-5"), false);
+});
+
+test("Data Integrity: detectDuplicateManifests flags identical manifestos without false positives", () => {
+  const flags = detectDuplicateManifests([
+    {
+      id: "MF-1",
+      operator: "Anilao Dive Resort",
+      site: "Twin Rocks",
+      date: "2026-12-10",
+      divers: 2,
+      status: "Approved",
+      boatName: "MV Coral",
+      diveMode: "Boat Dive",
+      diveType: "Scuba Diving",
+      diverKeys: ["eco-2026-100004", "eco-2026-100005"],
+    },
+    {
+      id: "MF-2",
+      operator: " anilao dive resort ",
+      site: "twin rocks",
+      date: "2026-12-10",
+      divers: 2,
+      status: "Pending",
+      boatName: "mv coral",
+      diveMode: "boat dive",
+      diveType: "scuba diving",
+      // Same divers in reversed order — still identical!
+      diverKeys: ["ECO-2026-100005", "ECO-2026-100004"],
+    },
+    {
+      id: "MF-3",
+      operator: "Anilao Dive Resort",
+      site: "Twin Rocks",
+      date: "2026-12-10",
+      divers: 2,
+      status: "Pending",
+      boatName: "MV Coral",
+      diveMode: "Boat Dive",
+      diveType: "Scuba Diving",
+      // Different divers on the same day/site — NOT a duplicate!
+      diverKeys: ["eco-2026-100099", "eco-2026-100100"],
+    },
+  ]);
+
+  const f2 = flags.get("MF-2");
+  assert.ok(f2, "MF-2 must be flagged as identical to MF-1");
+  assert.equal(f2.hasApprovedMatch, true);
+  assert.equal(f2.matches.length, 1);
+  assert.equal(f2.matches[0].id, "MF-1");
+
+  // Legitimate second trip with different divers must NOT be flagged
+  assert.equal(flags.has("MF-3"), false);
+});
+
+test("Data Integrity: resolveTouristStatus only marks tourists Active when manifested", () => {
+  // Registration alone with incomplete profile -> Inactive
+  assert.equal(
+    resolveTouristStatus({ storedStatus: "Active", ecoStatus: "incomplete" }),
+    "Inactive"
+  );
+  // Completed profile but not yet on any manifesto -> Ready (not Active!)
+  assert.equal(
+    resolveTouristStatus({ storedStatus: "Active", ecoStatus: "complete" }),
+    "Ready"
+  );
+  // Included in manifesto via activated_by_manifest_id -> Active
+  assert.equal(
+    resolveTouristStatus({
+      storedStatus: "Active",
+      ecoStatus: "complete",
+      activatedByManifestId: "mf-123",
+    }),
+    "Active"
+  );
+  // Included in manifesto via manifest_divers lookup -> Active
+  assert.equal(
+    resolveTouristStatus({
+      storedStatus: "Active",
+      ecoStatus: "incomplete",
+      inManifest: true,
+    }),
+    "Active"
+  );
+  // Expired and Suspended take precedence
+  assert.equal(
+    resolveTouristStatus({
+      storedStatus: "Active",
+      ecoStatus: "expired",
+      inManifest: true,
+    }),
+    "Expired"
+  );
+  assert.equal(
+    resolveTouristStatus({
+      storedStatus: "Suspended",
+      ecoStatus: "active",
+      inManifest: true,
+    }),
+    "Suspended"
+  );
 });

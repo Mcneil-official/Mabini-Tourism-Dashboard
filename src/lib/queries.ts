@@ -2,6 +2,10 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase, isSupabaseConfigured } from "./supabase";
 import { displayNationality, formatDiverNationality } from "./metrics";
+import {
+  resolveTouristStatus,
+  type TouristRegistryStatus,
+} from "./tourist-status";
 
 /**
  * Live data layer for the TO dashboard (reads-first scope).
@@ -377,7 +381,7 @@ export interface LiveTouristRow {
   name: string;
   nationality: string | null;
   level: string | null;
-  status: "Active" | "Expired" | "Suspended";
+  status: TouristRegistryStatus;
   registered: string;
   expires: string;
   createdAt: string;
@@ -407,10 +411,32 @@ export interface LiveTouristRow {
   duplicateCount?: number;
 }
 
-function mapTouristRows(rows: any[]): LiveTouristRow[] {
-  // Status overlay: the stored column carries operator intent
-  // (Active/Suspended per 031); expiry is derived — a lapsed renewal_date
-  // reads Expired even when the stored value is still Active.
+interface ManifestDiverLookup {
+  touristIds: Set<string>;
+  ecoIds: Set<string>;
+}
+
+async function fetchManifestedTouristLookup(): Promise<ManifestDiverLookup> {
+  const touristIds = new Set<string>();
+  const ecoIds = new Set<string>();
+  const { data, error } = await supabase
+    .from("manifest_divers")
+    .select("tourist_id, eco_id")
+    .limit(5000);
+  if (error) return { touristIds, ecoIds };
+  for (const row of data || []) {
+    if ((row as any).tourist_id) touristIds.add(String((row as any).tourist_id));
+    if ((row as any).eco_id) {
+      ecoIds.add(String((row as any).eco_id).trim().toLowerCase());
+    }
+  }
+  return { touristIds, ecoIds };
+}
+
+function mapTouristRows(
+  rows: any[],
+  manifestLookup?: ManifestDiverLookup
+): LiveTouristRow[] {
   const today = new Date().toISOString().slice(0, 10);
   const nameCounts = new Map<string, number>();
   for (const r of rows || []) {
@@ -421,14 +447,26 @@ function mapTouristRows(rows: any[]): LiveTouristRow[] {
   }
 
   return (rows || []).map((t: any) => {
-    const stored = String(t.status || "Active").toLowerCase();
     const renewal = dayOf(t.renewal_date ?? null);
-    const status: LiveTouristRow["status"] =
-      stored === "suspended"
-        ? "Suspended"
-        : renewal !== "—" && renewal < today
-          ? "Expired"
-          : "Active";
+    const ecoRel = Array.isArray(t.eco_dive_ids)
+      ? t.eco_dive_ids[0] ?? null
+      : t.eco_dive_ids ?? null;
+    const ecoIdNumber: string | null = ecoRel?.eco_id_number ?? null;
+    const inManifest = Boolean(
+      manifestLookup &&
+        (manifestLookup.touristIds.has(String(t.id)) ||
+          (ecoIdNumber &&
+            manifestLookup.ecoIds.has(ecoIdNumber.trim().toLowerCase())))
+    );
+    const status = resolveTouristStatus({
+      storedStatus: t.status,
+      renewalDate: renewal,
+      today,
+      ecoStatus: ecoRel?.status ?? null,
+      activatedAt: ecoRel?.activated_at ?? null,
+      activatedByManifestId: ecoRel?.activated_by_manifest_id ?? null,
+      inManifest,
+    });
 
     const normKey = (t.full_name || "").trim().toLowerCase();
     const count = normKey ? nameCounts.get(normKey) || 1 : 1;
@@ -473,11 +511,6 @@ function mapTouristRows(rows: any[]): LiveTouristRow[] {
       t.emergency_phone ??
       null;
 
-    const ecoRel = t.eco_dive_ids;
-    const ecoIdNumber: string | null = Array.isArray(ecoRel)
-      ? ecoRel[0]?.eco_id_number ?? null
-      : ecoRel?.eco_id_number ?? null;
-
     return {
       _dbId: t.id,
       id: ecoIdNumber || shortId(t.id),
@@ -516,17 +549,20 @@ function mapTouristRows(rows: any[]): LiveTouristRow[] {
 }
 
 const TOURIST_COLUMNS =
-  "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent, eco_dive_ids(eco_id_number)";
+  "id, full_name, email, contact_number, nationality, certification_level, status, renewal_date, date_accredited, created_at, sex, age, emergency_contact_name, emergency_contact_number, dive_pass_type, type_of_dive, pcssd_accreditation_no, pcssd_url, permit_to_operate_no, permit_to_operate_url, affiliated_operator, pro_verified, data_privacy_consent, eco_dive_ids(eco_id_number, status, activated_at, activated_by_manifest_id)";
 const TOURIST_PAGE_SIZE = 1000;
 const TOURIST_CONCURRENCY = 4;
 
 async function fetchTourists(): Promise<LiveTouristRow[]> {
-  const first = await supabase
-    .from("tourists")
-    .select(TOURIST_COLUMNS, { count: "exact" })
-    .order("created_at", { ascending: false })
-    .order("id", { ascending: true })
-    .range(0, TOURIST_PAGE_SIZE - 1);
+  const [first, manifestLookup] = await Promise.all([
+    supabase
+      .from("tourists")
+      .select(TOURIST_COLUMNS, { count: "exact" })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: true })
+      .range(0, TOURIST_PAGE_SIZE - 1),
+    fetchManifestedTouristLookup(),
+  ]);
   if (first.error) throw first.error;
 
   const allRows: any[] = [...(first.data ?? [])];
@@ -565,19 +601,22 @@ async function fetchTourists(): Promise<LiveTouristRow[]> {
     return true;
   });
 
-  return mapTouristRows(uniqueRows);
+  return mapTouristRows(uniqueRows, manifestLookup);
 }
 
 async function fetchProTourists(): Promise<LiveTouristRow[]> {
-  const { data: rows, error } = await supabase
-    .from("tourists")
-    .select(TOURIST_COLUMNS)
-    .or(
-      "certification_level.ilike.%master%,certification_level.ilike.%instructor%,pcssd_accreditation_no.not.is.null,permit_to_operate_no.not.is.null,pro_verified.eq.true"
-    )
-    .order("created_at", { ascending: false });
+  const [{ data: rows, error }, manifestLookup] = await Promise.all([
+    supabase
+      .from("tourists")
+      .select(TOURIST_COLUMNS)
+      .or(
+        "certification_level.ilike.%master%,certification_level.ilike.%instructor%,pcssd_accreditation_no.not.is.null,permit_to_operate_no.not.is.null,pro_verified.eq.true"
+      )
+      .order("created_at", { ascending: false }),
+    fetchManifestedTouristLookup(),
+  ]);
   if (error) throw error;
-  return mapTouristRows(rows || []);
+  return mapTouristRows(rows || [], manifestLookup);
 }
 
 export function useProTouristsLive() {
@@ -826,6 +865,7 @@ export interface LiveManifestRow {
   boatContact?: string | null;
   crewCount?: number | null;
   instructorName?: string | null;
+  diverKeys?: string[];
 }
 
 export interface LiveDiverRow {
@@ -838,9 +878,9 @@ export interface LiveDiverRow {
 async function fetchManifests(): Promise<LiveManifestRow[]> {
   let manifests: any[] | null = null;
   const fullSelect =
-    "id, operator_id, location, created_at, verified, verification_status, rejection_reason, dive_type, dive_mode, difficulty, boat_name, max_divers";
+    "id, operator_id, location, dive_date, created_at, verified, verification_status, rejection_reason, dive_type, dive_mode, difficulty, boat_name, max_divers";
   const legacySelect =
-    "id, operator_id, location, created_at, verified, dive_type, dive_mode, difficulty, boat_name, max_divers";
+    "id, operator_id, location, dive_date, created_at, verified, dive_type, dive_mode, difficulty, boat_name, max_divers";
 
   const first = await supabase
     .from("dive_manifests")
@@ -871,19 +911,28 @@ async function fetchManifests(): Promise<LiveManifestRow[]> {
     ...new Set((manifests || []).map((m: any) => m.operator_id).filter(Boolean)),
   ];
   let diversByManifest = new Map<string, number>();
+  let diverKeysByManifest = new Map<string, string[]>();
   let resortByTourist = new Map<string, string>();
   let nameById = new Map<string, string>();
   if (mIds.length > 0) {
     const { data: divers, error: dErr } = await supabase
       .from("manifest_divers")
-      .select("manifest_id")
+      .select("manifest_id, tourist_id, eco_id, name")
       .in("manifest_id", mIds);
     if (dErr) throw dErr;
     for (const d of divers || []) {
-      diversByManifest.set(
-        (d as any).manifest_id,
-        (diversByManifest.get((d as any).manifest_id) || 0) + 1
-      );
+      const mId = (d as any).manifest_id as string;
+      diversByManifest.set(mId, (diversByManifest.get(mId) || 0) + 1);
+      const key = String(
+        (d as any).tourist_id || (d as any).eco_id || (d as any).name || ""
+      )
+        .trim()
+        .toLowerCase();
+      if (key) {
+        const list = diverKeysByManifest.get(mId);
+        if (list) list.push(key);
+        else diverKeysByManifest.set(mId, [key]);
+      }
     }
   }
   if (opIds.length > 0) {
@@ -920,7 +969,8 @@ async function fetchManifests(): Promise<LiveManifestRow[]> {
         "Unknown operator",
       site: m.location,
       divers: diversByManifest.get(m.id) || 0,
-      date: dayOf(m.created_at),
+      diverKeys: (diverKeysByManifest.get(m.id) || []).sort(),
+      date: dayOf(m.dive_date || m.created_at),
       verified: status === "Approved",
       status,
       rejectReason: m.rejection_reason ?? null,
@@ -1253,6 +1303,71 @@ export function useInventoryLive() {
     queryKey: ["live", "dive_pass_inventory"],
     queryFn: fetchInventory,
     enabled: isSupabaseConfigured,
+    staleTime: 30_000,
+    retry: 1,
+  });
+}
+
+export interface ManifestDiverUtilization {
+  currentCount: number;
+  prevCount: number;
+  daily: Array<{ date: string; used: number }>;
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+async function fetchManifestDiverUtilization(
+  from: string,
+  to: string
+): Promise<ManifestDiverUtilization> {
+  const fromDate = from.slice(0, 10);
+  const toDate = to.slice(0, 10);
+  const startMs = new Date(`${fromDate}T00:00:00Z`).getTime();
+  const endMs = new Date(`${toDate}T00:00:00Z`).getTime();
+  const spanDays = Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1);
+  const prevFrom = shiftIsoDate(fromDate, -spanDays);
+  const prevTo = shiftIsoDate(fromDate, -1);
+
+  const { data, error } = await supabase
+    .from("manifest_divers")
+    .select("created_at")
+    .gte("created_at", `${prevFrom}T00:00:00+08:00`)
+    .lt("created_at", `${shiftIsoDate(toDate, 1)}T00:00:00+08:00`)
+    .limit(5000);
+  if (error) throw error;
+
+  let currentCount = 0;
+  let prevCount = 0;
+  const byDate = new Map<string, number>();
+
+  for (const row of data || []) {
+    const day = dayOf((row as any).created_at);
+    if (!day || day === "—") continue;
+    if (day >= fromDate && day <= toDate) {
+      currentCount += 1;
+      byDate.set(day, (byDate.get(day) || 0) + 1);
+    } else if (day >= prevFrom && day <= prevTo) {
+      prevCount += 1;
+    }
+  }
+
+  const daily = [...byDate.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([date, used]) => ({ date, used }));
+
+  return { currentCount, prevCount, daily };
+}
+
+export function useManifestDiverUtilizationLive(range: { from: string; to: string }) {
+  return useQuery({
+    queryKey: ["live", "manifest_diver_utilization", range.from, range.to],
+    queryFn: () => fetchManifestDiverUtilization(range.from, range.to),
+    enabled: isSupabaseConfigured && Boolean(range.from && range.to),
     staleTime: 30_000,
     retry: 1,
   });
