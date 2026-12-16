@@ -6,6 +6,10 @@ import {
   resolveTouristStatus,
   type TouristRegistryStatus,
 } from "./tourist-status";
+import {
+  computeParticipationMetrics,
+  type ParticipationMetrics,
+} from "./tourist-counts";
 
 /**
  * Live data layer for the TO dashboard (reads-first scope).
@@ -651,6 +655,118 @@ export function useTouristsCountLive() {
   return useQuery({
     queryKey: ["live", "tourists_count"],
     queryFn: fetchTouristsCount,
+    enabled: isSupabaseConfigured,
+    staleTime: 30_000,
+    retry: 1,
+  });
+}
+
+export interface TouristCountDefinitions extends ParticipationMetrics {
+  registeredAccounts: number;
+  activatedEcoDiveIds: number;
+}
+
+async function fetchTouristCountDefinitions(
+  range?: { from: string; to: string }
+): Promise<TouristCountDefinitions> {
+  const hasRange = Boolean(range?.from && range?.to);
+  const startIso = hasRange ? `${range!.from.slice(0, 10)}T00:00:00+08:00` : null;
+  const endNextDay = hasRange
+    ? (() => {
+        const d = new Date(`${range!.to.slice(0, 10)}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + 1);
+        return `${d.toISOString().slice(0, 10)}T00:00:00+08:00`;
+      })()
+    : null;
+
+  let manifestsQuery = supabase
+    .from("dive_manifests")
+    .select("id")
+    .limit(5000);
+  if (startIso && endNextDay) {
+    manifestsQuery = manifestsQuery
+      .gte("created_at", startIso)
+      .lt("created_at", endNextDay);
+  }
+
+  let diversQuery = supabase
+    .from("manifest_divers")
+    .select("manifest_id, tourist_id, eco_id, is_walk_in")
+    .limit(5000);
+  if (startIso && endNextDay) {
+    diversQuery = diversQuery
+      .gte("created_at", startIso)
+      .lt("created_at", endNextDay);
+  }
+
+  const [
+    touristsCountRes,
+    activatedEcoRes,
+    manifestsRes,
+    diversRes,
+    allManifestDiversRes,
+  ] = await Promise.all([
+    supabase.from("tourists").select("*", { count: "exact", head: true }),
+    supabase
+      .from("eco_dive_ids")
+      .select("tourist_id, eco_id_number")
+      .or("status.eq.active,activated_by_manifest_id.not.is.null,activated_at.not.is.null")
+      .limit(5000),
+    manifestsQuery,
+    diversQuery,
+    supabase
+      .from("manifest_divers")
+      .select("tourist_id, eco_id, is_walk_in")
+      .limit(5000),
+  ]);
+
+  if (touristsCountRes.error) throw touristsCountRes.error;
+  if (manifestsRes.error) throw manifestsRes.error;
+  if (diversRes.error) throw diversRes.error;
+
+  const activatedSet = new Set<string>();
+  if (!activatedEcoRes.error) {
+    for (const row of activatedEcoRes.data || []) {
+      if ((row as any).tourist_id) activatedSet.add(`t:${(row as any).tourist_id}`);
+      else if ((row as any).eco_id_number) {
+        activatedSet.add(`e:${String((row as any).eco_id_number).trim().toLowerCase()}`);
+      }
+    }
+  }
+  if (!allManifestDiversRes.error) {
+    for (const row of allManifestDiversRes.data || []) {
+      if ((row as any).is_walk_in === true) continue;
+      if ((row as any).tourist_id) activatedSet.add(`t:${(row as any).tourist_id}`);
+      else if ((row as any).eco_id) {
+        activatedSet.add(`e:${String((row as any).eco_id).trim().toLowerCase()}`);
+      }
+    }
+  }
+
+  const manifestIds = (manifestsRes.data || []).map((m: any) => String(m.id));
+  const participation = computeParticipationMetrics(
+    (diversRes.data || []) as any[],
+    manifestIds,
+  );
+
+  return {
+    registeredAccounts: touristsCountRes.count ?? 0,
+    activatedEcoDiveIds: activatedSet.size,
+    ...participation,
+  };
+}
+
+export function useTouristCountDefinitionsLive(
+  range?: { from: string; to: string }
+) {
+  return useQuery({
+    queryKey: [
+      "live",
+      "tourist_count_definitions",
+      range?.from ?? "all",
+      range?.to ?? "all",
+    ],
+    queryFn: () => fetchTouristCountDefinitions(range),
     enabled: isSupabaseConfigured,
     staleTime: 30_000,
     retry: 1,

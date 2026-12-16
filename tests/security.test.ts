@@ -12,6 +12,7 @@ import {
   mergeNormalizedDiveTypes,
   buildEstablishmentSubmissionSummary,
 } from "../src/lib/report-helpers.ts";
+import { computeParticipationMetrics } from "../src/lib/tourist-counts.ts";
 
 const rootDir = process.cwd();
 
@@ -389,4 +390,25 @@ test("Data Integrity: report-helpers handles date boundaries, establishment/stat
   assert.equal(anilao?.lastSubmissionDate, "2026-11-15");
   assert.equal(silent?.submittedInRange, 0);
   assert.equal(silent?.lastSubmissionDate, null);
+});
+
+test("Data Integrity: computeParticipationMetrics separates unique divers, walk-ins, participants, and activities", () => {
+  const result = computeParticipationMetrics(
+    [
+      // Same registered tourist dives 3 times across 3 manifests
+      { manifest_id: "mf-1", tourist_id: "t-1", eco_id: "ECO-2026-100005", is_walk_in: false },
+      { manifest_id: "mf-2", tourist_id: "t-1", eco_id: "ECO-2026-100005", is_walk_in: false },
+      { manifest_id: "mf-3", tourist_id: "t-1", eco_id: "ECO-2026-100005", is_walk_in: false },
+      // Plus 2 walk-in guest entries
+      { manifest_id: "mf-1", tourist_id: null, eco_id: null, is_walk_in: true },
+      { manifest_id: "mf-2", tourist_id: null, eco_id: null, is_walk_in: true },
+    ],
+    ["mf-1", "mf-2", "mf-3"]
+  );
+
+  // Repeat dives increment participants & activities without duplicating unique registered divers
+  assert.equal(result.uniqueRegisteredDivers, 1);
+  assert.equal(result.walkInGuestEntries, 2);
+  assert.equal(result.diveParticipants, 5);
+  assert.equal(result.diveActivities, 3);
 });

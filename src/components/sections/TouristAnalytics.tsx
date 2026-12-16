@@ -1,5 +1,19 @@
 import { useState, useMemo } from "react";
-import { Users, Globe, Award, TrendingUp, Compass, CalendarClock, Bot, ShieldCheck, Banknote } from "lucide-react";
+import {
+  Users,
+  Globe,
+  Award,
+  TrendingUp,
+  Compass,
+  CalendarClock,
+  Bot,
+  ShieldCheck,
+  Banknote,
+  Waves,
+  ScrollText,
+  UserCheck,
+  UserPlus,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
   Table,
@@ -22,7 +36,7 @@ import {
   ChartEmptyState,
   isEmptyChartData,
 } from "@/components/ChartEmptyState";
-import { useLiveMode } from "@/lib/queries";
+import { useLiveMode, useTouristCountDefinitionsLive } from "@/lib/queries";
 import { InsightWidget } from "@/components/InsightWidget";
 import { buildTouristInsight } from "@/lib/insights";
 import { aggregateDaily, normalizeLevel, useMetrics, useTouristPreferences, mockTouristPreferences } from "@/lib/metrics";
@@ -300,6 +314,7 @@ export function TouristAnalytics({ range }: { range: DateRange }) {
   const isLive = useLiveMode();
   const isDemo = !isLive;
   const metrics = useMetrics("tourist", range);
+  const countDefs = useTouristCountDefinitionsLive(range);
   const m = metrics.data;
 
   const prefQuery = useTouristPreferences(range);
@@ -990,6 +1005,80 @@ export function TouristAnalytics({ range }: { range: DateRange }) {
                 </span>
               </div>
             )}
+
+            {/* Participation & Activity Breakdown (Comment 31) */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Waves className="size-4 text-primary" />
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+                    Dive Participation & Activity Breakdown
+                  </h4>
+                  <Badge variant="outline" className="text-[10px] py-0 px-1.5 h-4">
+                    Non-Interchangeable Indicators
+                  </Badge>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  Repeat dives increment Dive Participants & Activities without duplicating Unique Registered Divers
+                </span>
+              </div>
+              <Reveal>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <StatCard
+                    icon={UserCheck}
+                    label="Unique Registered Divers"
+                    info="Distinct identifiable registered tourists who joined at least one dive manifest in this period. Repeat dives by the same tourist are counted once."
+                    value={
+                      isLive
+                        ? countDefs.data
+                          ? countDefs.data.uniqueRegisteredDivers.toLocaleString()
+                          : "—"
+                        : "48"
+                    }
+                    sample={isDemo}
+                  />
+                  <StatCard
+                    icon={UserPlus}
+                    label="Walk-In Guest Entries"
+                    info="Unregistered walk-in guest entries recorded on dive manifests (counted separately from registered tourist accounts)."
+                    value={
+                      isLive
+                        ? countDefs.data
+                          ? countDefs.data.walkInGuestEntries.toLocaleString()
+                          : "—"
+                        : "14"
+                    }
+                    sample={isDemo}
+                  />
+                  <StatCard
+                    icon={Users}
+                    label="Total Dive Participants"
+                    info="Total diver participations across all submitted manifests in this period (includes repeat dives by the same tourist and walk-in guest entries)."
+                    value={
+                      isLive
+                        ? countDefs.data
+                          ? countDefs.data.diveParticipants.toLocaleString()
+                          : "—"
+                        : "86"
+                    }
+                    sample={isDemo}
+                  />
+                  <StatCard
+                    icon={ScrollText}
+                    label="Total Dive Activities"
+                    info="Total submitted boat and shore dive manifests (activities) recorded in this period."
+                    value={
+                      isLive
+                        ? countDefs.data
+                          ? countDefs.data.diveActivities.toLocaleString()
+                          : "—"
+                        : "24"
+                    }
+                    sample={isDemo}
+                  />
+                </div>
+              </Reveal>
+            </div>
 
             {/* Registration KPI Strip */}
             <Reveal>

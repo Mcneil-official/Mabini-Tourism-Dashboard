@@ -93,6 +93,7 @@ import {
 import { type DateRange } from "@/lib/period";
 import {
   useLiveMode,
+  useTouristCountDefinitionsLive,
   useTouristsLive,
   useDiveSitesLive,
   useManifestsLive,
@@ -125,6 +126,7 @@ export function OverviewPage({
   const { setFilters } = useFilters();
   const isLive = useLiveMode();
   const metrics = useMetrics("overview", range);
+  const countDefs = useTouristCountDefinitionsLive();
   const m = metrics.data;
   const ovError = isLive && metrics.isError;
   const ovReady = !isLive || !!m;
@@ -475,16 +477,18 @@ export function OverviewPage({
             const cards = [
               {
                 icon: Users,
-                label: "Tourists",
-                value: ovLive ? String(m?.tourists ?? 0) : "810",
+                label: "Total Registered Tourists",
+                value: ovLive
+                  ? (countDefs.data?.registeredAccounts ?? m?.tourists ?? 0).toLocaleString()
+                  : "810",
                 delta:
                   tDelta != null
                     ? `${tDelta >= 0 ? "+" : ""}${tDelta.toLocaleString()}`
                     : undefined,
-                deltaLabel: "vs previous period",
+                deltaLabel: "new vs previous period",
                 up: tDelta != null ? tDelta >= 0 : undefined,
                 sample,
-                info: "Total tourist profiles registered in the system within the selected date range vs the preceding equivalent duration.",
+                info: "Total registered tourist accounts in SINSAY. Registration alone does not count as an activated arrival or dive activity.",
                 target: {
                   section: "tourists",
                   q: "",
@@ -496,24 +500,38 @@ export function OverviewPage({
               },
               {
                 icon: UserCheck,
-                label: "Active Users",
-                value: ovLive ? String(m?.activeIds ?? 0) : "358",
+                label: "Active Eco-Dive IDs",
+                value: ovLive
+                  ? (countDefs.data?.activatedEcoDiveIds ?? m?.activeIds ?? 0).toLocaleString()
+                  : "142",
                 sample,
-                info: "Tourists with at least one validated dive pass or recorded activity within the last 30 days.",
+                info: "Distinct registered tourist accounts whose Eco-Dive ID has been activated via inclusion in a submitted dive manifesto.",
                 target: { section: "tourists", status: "Active", q: "" },
               },
               {
+                icon: ScrollText,
+                label: "Total Dive Activities (Manifests)",
+                value: ovLive
+                  ? (countDefs.data?.diveActivities ?? 0).toLocaleString()
+                  : "64",
+                sample,
+                info: "Total submitted boat and shore dive manifests logged by accredited dive operators.",
+                target: { section: "dive-ops", tab: "manifestos" },
+              },
+              {
                 icon: Waves,
-                label: "Divers Today",
-                value: ovLive ? String(todayDivers) : "28",
+                label: "Total Dive Participants",
+                value: ovLive
+                  ? (countDefs.data?.diveParticipants ?? liveTotalDivers).toLocaleString()
+                  : "238",
                 delta: ovLive
-                  ? `${dayDiff >= 0 ? "+" : ""}${dayDiff}`
+                  ? `${todayDivers} today (${dayDiff >= 0 ? "+" : ""}${dayDiff})`
                   : undefined,
                 deltaLabel: "vs yesterday",
                 up: ovLive ? dayDiff >= 0 : undefined,
                 sample,
-                info: "Total divers recorded on boat manifests submitted and cleared for today's calendar date.",
-                target: { section: "dive-ops", tab: "manifestos" },
+                info: "Total diver participations across all submitted manifests, including repeat dives by the same tourist and walk-in guest entries.",
+                target: { section: "analytics", tab: "tourist" },
               },
               {
                 icon: Building2,
@@ -522,14 +540,6 @@ export function OverviewPage({
                 sample,
                 info: "Accredited dive resorts and boat operators holding active municipal permits.",
                 target: { section: "establishments", tab: "registered" },
-              },
-              {
-                icon: MapPin,
-                label: "Active Sites",
-                value: ovLive ? String(m?.activeSites ?? 0) : "12",
-                sample: !ovSitesLive,
-                info: "Marine sanctuaries and dive sites with at least one logged boat manifest in the selected period.",
-                target: { section: "dive-ops", tab: "sites", q: "" },
               },
             ];
             return cards.map((s) => (
